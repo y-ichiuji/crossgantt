@@ -68,7 +68,7 @@
 }
 
 .errorBox {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
   padding: 8px 10px;
   border-radius: var(--radius-md);
   background: var(--danger-bg);

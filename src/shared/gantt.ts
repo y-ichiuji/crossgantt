@@ -325,35 +325,6 @@ export function groupIssues(
   return finalize(roots)
 }
 
-// --- サマリー ---
-
-export type GanttSummary = {
-  total: number
-  overdue: number
-  noDate: number
-  inRange: number
-}
-
-export function summarize(issues: GanttIssue[], from: string, to: string, today: string): GanttSummary {
-  let overdue = 0
-  let noDate = 0
-  let inRange = 0
-  for (const issue of issues) {
-    if (isOverdue(issue, today)) {
-      overdue += 1
-    }
-    if (hasNoDate(issue)) {
-      noDate += 1
-      continue
-    }
-    const bar = resolveBar(issue, today)
-    if (bar && overlaps(bar.start, bar.end, from, to)) {
-      inRange += 1
-    }
-  }
-  return { total: issues.length, overdue, noDate, inRange }
-}
-
 // --- タイムラインの座標計算 ---
 
 /** ズームごとの 1 日あたりのピクセル数。 */

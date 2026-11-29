@@ -19,6 +19,7 @@ import {
 } from '../../shared/gantt'
 import type { GanttGroup, TimelineScale } from '../../shared/gantt'
 import type { GanttIssue, Holiday, ViewFilter } from '../../shared/types'
+import type { ScrollPosition } from '../hide-on-scroll'
 import { AssigneeAvatar } from './AssigneeAvatar'
 import { IssueTooltip } from './IssueTooltip'
 import type { TooltipState } from './IssueTooltip'
@@ -39,12 +40,14 @@ type Props = {
    * 残っていると操作できそうに見えるため、スクロールを止めて隠す。
    */
   loading: boolean
+  /** スクロールしたときに縦方向の位置とスクロールできる量を渡す。絞り込み欄の出し入れに使う。 */
+  onScrollPosition?: (position: ScrollPosition) => void
 }
 
 /** 行の高さ（px）。CSS 側の値と合わせること。 */
 const ROW_HEIGHT = 28
 
-export function GanttChart({ issues, filter, today, projectNames, holidays, loading }: Props) {
+export function GanttChart({ issues, filter, today, projectNames, holidays, loading, onScrollPosition }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
 
@@ -103,6 +106,15 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
         className={styles.scroller}
         data-testid="gantt-scroller"
         data-loading={loading}
+        onScroll={
+          onScrollPosition
+            ? ({ currentTarget }) =>
+                onScrollPosition({
+                  scrollTop: currentTarget.scrollTop,
+                  scrollRange: currentTarget.scrollHeight - currentTarget.clientHeight
+                })
+            : undefined
+        }
         style={
           {
             '--timeline-width': `${scale.width}px`,

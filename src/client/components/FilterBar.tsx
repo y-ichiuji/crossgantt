@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 // 型としてだけ参照する（段数の照合に使う）ので、実行時の import は増やさない。
 import type { MAX_GROUP_DEPTH } from '../../shared/filter'
 import { projectColor } from '../../shared/gantt'
@@ -13,6 +15,8 @@ type Props = {
   members: MemberSummary[]
   statuses: StatusGroup[]
   loading: boolean
+  /** 右端に並べる操作ボタン（再読込・ログアウトなど）。 */
+  actions?: ReactNode
 }
 
 const GROUP_LABELS: Record<GroupBy, string> = {
@@ -59,7 +63,7 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
 }
 
 /** 表示条件を操作するツールバー。 */
-export function FilterBar({ filter, onChange, projects, members, statuses, loading }: Props) {
+export function FilterBar({ filter, onChange, projects, members, statuses, loading, actions }: Props) {
   return (
     <div className={styles.bar}>
       <MultiSelect
@@ -118,8 +122,13 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         />
       </label>
 
-      <fieldset className={styles.groupField}>
-        <legend className={styles.groupLegend}>グルーピング</legend>
+      {/*
+       * グルーピングは 3 段で 1 つの設定なので fieldset でまとめる。見出しは
+       * 「大項目・中項目・小項目」という段のラベルが兼ねるため legend は置かず、
+       * 名前は aria-label で与える。legend を重ねると他のフィールドより 1 行ぶん
+       * 背が高くなり、ツールバー全体がその高さに合わせて厚くなる。
+       */}
+      <fieldset className={styles.groupField} aria-label="グルーピング">
         <div className={styles.groupSlots}>
           {GROUP_SLOT_LABELS.map((slotLabel, depth) => {
             // 上の段で使った軸は選べないようにする。1 つ上が「なし」の段も
@@ -171,17 +180,6 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         </div>
       </fieldset>
 
-      <label className={styles.fieldGrow}>
-        <span className={styles.label}>キーワード</span>
-        <input
-          type="search"
-          className={styles.input}
-          value={filter.keyword}
-          onChange={(event) => onChange({ keyword: event.target.value })}
-          placeholder="件名で検索"
-        />
-      </label>
-
       <label className={styles.checkbox}>
         <input
           type="checkbox"
@@ -199,6 +197,19 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         />
         <span>日付未設定を含む</span>
       </label>
+
+      <label className={styles.fieldGrow}>
+        <span className={styles.label}>キーワード</span>
+        <input
+          type="search"
+          className={styles.input}
+          value={filter.keyword}
+          onChange={(event) => onChange({ keyword: event.target.value })}
+          placeholder="件名で検索"
+        />
+      </label>
+
+      {actions ? <div className={styles.actions}>{actions}</div> : null}
     </div>
   )
 }

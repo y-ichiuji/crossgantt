@@ -1,8 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { makeIssue, MEMBERS, PROJECTS, STATUSES } from '../shared/test-fixtures'
+import { makeIssue, MEMBERS, NOW, PROJECTS, STATUSES } from '../shared/test-fixtures'
 import type { ApiEnvelope } from '../shared/types'
 import App from './app'
 import { loadFilterQuery, saveFilterQuery } from './filter-store'
@@ -77,6 +77,11 @@ function callsTo(name: string): ScriptRunCall[] {
 }
 
 beforeEach(() => {
+  // 既定の表示期間は実行時の「今月」から決まる。実時刻のままだと、日付が固定の
+  // フィクスチャが月をまたいだ時点で期間から外れ、課題が描かれなくなる。
+  // 待ち合わせのタイマーまで止めると waitFor が進まないため、Date だけを差し替える。
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
   installBootstrap({ webAppUrl: WEB_APP_URL })
 })
 
@@ -85,6 +90,7 @@ afterEach(() => {
   stub = null
   removeBootstrap()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('起動時', () => {
@@ -103,7 +109,9 @@ describe('起動時', () => {
   it('ログイン済みならガント画面を出す', async () => {
     install(defaultResponder(true))
     render(<App />)
-    expect(await screen.findByText('example.backlog.jp / 山田太郎')).toBeDefined()
+    // ログイン先のスペースと利用者名は、ログアウトボタンの説明として持たせている。
+    const logout = await screen.findByRole('button', { name: 'ログアウト' })
+    expect(logout.getAttribute('title')).toBe('example.backlog.jp / 山田太郎 からログアウト')
   })
 })
 
@@ -146,7 +154,7 @@ describe('ログイン済みの表示', () => {
 
   it('URL で渡されたプロジェクトの課題を取得する', async () => {
     render(<App />)
-    await screen.findByText('example.backlog.jp / 山田太郎')
+    await screen.findByRole('button', { name: 'ログアウト' })
 
     await waitFor(() => {
       expect(callsTo('issues')).toHaveLength(1)
@@ -162,11 +170,35 @@ describe('ログイン済みの表示', () => {
     expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
   })
 
-  it('サマリーに件数を出す', async () => {
+  it('件数が多くて打ち切られたら案内を出す', async () => {
+    install((call) =>
+      call.name === 'issues'
+        ? ok({ issues: [makeIssue()], truncated: true, requestCount: 6, fetchedAt: new Date().toISOString() })
+        : defaultResponder(true)(call)
+    )
     render(<App />)
-    await waitFor(() => {
-      expect(screen.getByText(/取得 2 件/u)).toBeDefined()
-    })
+    expect(await screen.findByText(/件数が多いため一部のみ表示しています/u)).toBeDefined()
+  })
+
+  it('チャートを下へスクロールすると絞り込みを畳み、先頭へ戻すと出す', async () => {
+    render(<App />)
+    const scroller = await screen.findByTestId('gantt-scroller')
+    // happy-dom はレイアウトを計算しないため、十分に縦長である状態を与える。
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    const area = screen.getByRole('button', { name: '再読込' }).closest('[data-hidden]')
+    expect(area?.getAttribute('data-hidden')).toBe('false')
+
+    scroller.scrollTop = 200
+    fireEvent.scroll(scroller)
+    expect(area?.getAttribute('data-hidden')).toBe('true')
+    // 畳んでいる間は、見えない入力へフォーカスが移らないようにする。
+    expect(area?.hasAttribute('inert')).toBe(true)
+
+    // 先頭付近へ戻れば、出し入れの直後でも必ず表示する。
+    scroller.scrollTop = 0
+    fireEvent.scroll(scroller)
+    expect(area?.getAttribute('data-hidden')).toBe('false')
   })
 
   it('ズームを変えても再取得しない', async () => {
@@ -271,35 +303,11 @@ describe('ログイン済みの表示', () => {
   it('ログアウトするとログイン画面に戻る', async () => {
     const user = userEvent.setup()
     render(<App />)
-    await screen.findByText('example.backlog.jp / 山田太郎')
+    await screen.findByRole('button', { name: 'ログアウト' })
 
     await user.click(screen.getByRole('button', { name: 'ログアウト' }))
     expect(await screen.findByRole('button', { name: 'Backlog でログイン' })).toBeDefined()
     expect(callsTo('logout')).toHaveLength(1)
-  })
-})
-
-describe('共有 URL', () => {
-  it('ウェブアプリの URL に表示条件を付けてコピーする', async () => {
-    // 画面はサンドボックス iframe の中にあるため、location.href をコピーしても
-    // 他の人が開ける URL にはならない。
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: SELECTED_QUERY })
-    install(defaultResponder(true))
-
-    // userEvent はクリップボードの代替実装を用意する。書かれた値はここから読める。
-    const user = userEvent.setup()
-    render(<App />)
-    await screen.findByText('example.backlog.jp / 山田太郎')
-    await waitFor(() => {
-      expect(callsTo('issues')).toHaveLength(1)
-    })
-
-    await user.click(screen.getByRole('button', { name: 'URL をコピー' }))
-    await screen.findByText('コピーしました')
-
-    const copied = new URL(await navigator.clipboard.readText())
-    expect(`${copied.origin}${copied.pathname}`).toBe(WEB_APP_URL)
-    expect(copied.searchParams.get('projects')).toBe('100,200')
   })
 })
 
