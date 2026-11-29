@@ -17,47 +17,84 @@
   height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 12px 16px;
+  padding: 8px 12px;
 }
 
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+/*
+ * 絞り込みの枠を畳むための入れ物。
+ *
+ * 行の高さを `1fr` と `0fr` の間で動かすと、中身の高さを知らなくても開閉に動きを付けられる。
+ * 下の隙間を margin ではなく padding で取るのは、畳んだときにチャートが伸びる量を
+ * `offsetHeight` 1 つで測れるようにするため。
+ */
+.filterArea {
+  display: grid;
+  grid-template-rows: 1fr;
+  padding-bottom: 8px;
+  transition:
+    grid-template-rows 0.2s ease,
+    padding-bottom 0.2s ease;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.filterArea[data-hidden='true'] {
+  grid-template-rows: 0fr;
+  padding-bottom: 0;
 }
 
-.title {
-  margin: 0;
-  font-size: 16px;
+/*
+ * 開閉の途中は中身を切り取る。切り取らないと、開く途中で中身が行の高さを超えて
+ * チャートの上へはみ出す。
+ *
+ * 開き終わったら切り取りを外す。外さないと、開いた選択肢の一覧が枠の外へ出られない。
+ * 「開き終わった」ことは、開閉と同じ長さだけ遅らせた長さ 0 のアニメーションで表す。
+ * 畳み始めると属性が変わってアニメーションが外れ、すぐに切り取りへ戻る。
+ */
+.filterInner {
+  min-height: 0;
+  overflow: hidden;
 }
 
-.space {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-muted);
+.filterArea[data-hidden='false'] .filterInner {
+  animation: reveal-overflow 0s linear 0.2s forwards;
 }
 
-.actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+@keyframes reveal-overflow {
+  to {
+    overflow: visible;
+  }
 }
 
+/* 動きを減らす設定では一瞬で切り替える。 */
+@media (prefers-reduced-motion: reduce) {
+  .filterArea {
+    transition: none;
+  }
+
+  .filterArea[data-hidden='false'] .filterInner {
+    animation-delay: 0s;
+  }
+}
+
+/*
+ * 共通のボタンは上下の padding で高さが決まる。そのままだと絞り込みの
+ * コントロールより背が高く、枠の 1 段の高さをこのボタンが決めてしまう。
+ * ここだけ高さを揃える（ログイン画面は入力欄が大きいため共通側は変えない）。
+ */
 .button {
   composes: button from './styles/controls.module.css';
+  height: var(--control-height);
+  padding: 0 10px;
 }
 
 .error {
   composes: errorBox from './styles/controls.module.css';
+}
+
+/* 取得の打ち切りの案内。出ているときだけ 1 行使う。 */
+.warning {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--danger);
 }
 
 .empty {
@@ -70,7 +107,7 @@
 /*
  * チャート領域。取得中はここに覆いをかけるため、重ね合わせの基準にする。
  *
- * ヘッダーや絞り込みを置いた残りをすべて受け取る。高さを固定値で見積もると、
+ * 絞り込みや案内を置いた残りをすべて受け取る。高さを固定値で見積もると、
  * 絞り込みが折り返して 2 段になったときに合わなくなり、ページがはみ出す。
  * `min-height: 0` は、中身が縦に長いときに flex 項目が縮めるようにするため
  * （既定の `auto` では中身の高さより小さくならない）。

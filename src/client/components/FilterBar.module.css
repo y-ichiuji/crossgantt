@@ -1,11 +1,10 @@
 .bar {
   composes: panel from '../styles/controls.module.css';
   display: flex;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
   align-items: flex-end;
-  padding: 12px;
-  margin-bottom: 10px;
+  padding: 8px;
 }
 
 .field {
@@ -14,8 +13,8 @@
 
 .fieldGrow {
   composes: field;
-  flex: 1 1 160px;
-  min-width: 140px;
+  flex: 1 1 140px;
+  min-width: 120px;
 }
 
 .label {
@@ -50,14 +49,9 @@
   min-inline-size: auto;
 }
 
-.groupLegend {
-  composes: fieldLabel from '../styles/controls.module.css';
-  padding: 0;
-}
-
 .groupSlots {
   display: flex;
-  gap: 6px;
+  gap: 4px;
 }
 
 .groupSlot {
@@ -111,4 +105,11 @@
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
+}
+
+/* 絞り込みとは役割が違うため、右端へ寄せて区切る。 */
+.actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
 }

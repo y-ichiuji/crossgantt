@@ -10,7 +10,6 @@ import {
   parseIdList,
   parseNameList
 } from '../shared/filter'
-import { summarize } from '../shared/gantt'
 import type {
   GanttIssue,
   IssuesQuery,
@@ -32,12 +31,13 @@ import {
   logout,
   startLogin
 } from './api'
-import { buildShareUrl, loadBootstrap } from './bootstrap'
+import { loadBootstrap } from './bootstrap'
 import { FilterBar } from './components/FilterBar'
 import { GanttChart } from './components/GanttChart'
 import { LoginPanel } from './components/LoginPanel'
-import { SummaryBar } from './components/SummaryBar'
 import { loadFilterQuery, saveFilterQuery } from './filter-store'
+import { useHideOnScroll } from './hide-on-scroll'
+import type { ScrollPosition } from './hide-on-scroll'
 import { refreshIcons, resetIconCache } from './icons'
 import { loadLastSpace, saveLastSpace } from './storage'
 
@@ -53,9 +53,6 @@ const KEYWORD_DEBOUNCE_MS = 800
 
 /** 表示条件を IndexedDB へ書き込むまでの待ち時間。連続した操作をまとめる。 */
 const FILTER_SAVE_DEBOUNCE_MS = 500
-
-/** 「コピーしました」の表示を戻すまでの時間。 */
-const COPIED_FEEDBACK_MS = 1500
 
 /** 日付が変わっていないかを見直す間隔。開きっぱなしの画面が日をまたぐため。 */
 const TODAY_CHECK_MS = 60 * 1000
@@ -143,11 +140,8 @@ export default function App() {
   const [issues, setIssues] = useState<GanttIssue[]>([])
   const [truncated, setTruncated] = useState(false)
   const [noDateTruncated, setNoDateTruncated] = useState(false)
-  const [requestCount, setRequestCount] = useState(0)
-  const [fetchedAt, setFetchedAt] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
 
   /**
    * 再読込ボタンを押すたびに増えるカウンタ。
@@ -165,8 +159,8 @@ export default function App() {
    * JST における今日。
    *
    * 画面は開きっぱなしで使われるため、起動時に固定すると日付をまたいだ時点で
-   * 「今日」の帯が前日に残り、期限切れの判定やサマリーの遅延件数まで
-   * 1 日ぶんずれる。定期的に見直し、変わったときだけ差し替える
+   * 「今日」の帯が前日に残り、期限切れの判定まで 1 日ぶんずれる。
+   * 定期的に見直し、変わったときだけ差し替える
    * （同じ値を渡した `useState` の更新は再描画を起こさない）。
    */
   const [today, setToday] = useState(() => todayKey())
@@ -179,7 +173,7 @@ export default function App() {
   /**
    * 表示条件をクエリ文字列に畳んだもの。
    *
-   * 共有 URL の組み立てと、認可後に表示条件を復元するための state に使う。
+   * 表示条件の保存と、認可後に表示条件を復元するための state に使う。
    */
   const filterQuery = useMemo(() => filterToQuery(filter), [filter])
 
@@ -275,8 +269,6 @@ export default function App() {
       setIssues([])
       setTruncated(false)
       setNoDateTruncated(false)
-      setRequestCount(0)
-      setFetchedAt(null)
       setAuthError(null)
       // アイコンのキャッシュは素のユーザー ID 引きで、スペースをまたいで
       // 使い回すと別スペースの顔写真が出てしまう。ここで捨てる。
@@ -494,8 +486,6 @@ export default function App() {
       // 無い画面で「件数が多いため一部のみ表示しています」と案内し続ける。
       setTruncated(false)
       setNoDateTruncated(false)
-      setRequestCount(0)
-      setFetchedAt(null)
       // 取得中に条件が変わってここへ来ることがある。下ろさずに戻ると
       // 読み込み中の表示のまま固まり、再読込ボタンも絞り込みも押せなくなる。
       setLoading(false)
@@ -511,8 +501,6 @@ export default function App() {
         setIssues(response.issues)
         setTruncated(response.truncated)
         setNoDateTruncated(response.noDateTruncated)
-        setRequestCount(response.requestCount)
-        setFetchedAt(response.fetchedAt)
       } catch (error: unknown) {
         if (isAbort(error)) {
           return
@@ -521,10 +509,6 @@ export default function App() {
         setIssues([])
         setTruncated(false)
         setNoDateTruncated(false)
-        setRequestCount(0)
-        // 取得時刻を残すと、エラーの隣に前回成功したときの時刻が出て
-        // 「いま取れた内容」に見えてしまう。
-        setFetchedAt(null)
       } finally {
         // 中断された場合は後続のリクエストがすでに走っている。ここで下ろすと
         // 読み込み中なのに完了扱いになり、再読込ボタンが押せてしまう。
@@ -545,19 +529,6 @@ export default function App() {
     setReloadToken((value) => value + 1)
   }, [])
 
-  const handleCopyUrl = useCallback(() => {
-    const run = async () => {
-      try {
-        await navigator.clipboard.writeText(buildShareUrl(filterQuery))
-        setCopied(true)
-        setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS)
-      } catch {
-        setLoadError('URL のコピーに失敗しました')
-      }
-    }
-    void run()
-  }, [filterQuery])
-
   const projectNames = useMemo(() => {
     const map: Record<number, string> = {}
     for (const project of projects) {
@@ -566,9 +537,11 @@ export default function App() {
     return map
   }, [projects])
 
-  const summary = useMemo(
-    () => summarize(issues, filter.from, filter.to, today),
-    [issues, filter.from, filter.to, today]
+  const { hidden: filterHidden, handleScroll } = useHideOnScroll()
+  const filterAreaRef = useRef<HTMLDivElement>(null)
+  const handleChartScroll = useCallback(
+    (position: ScrollPosition) => handleScroll(position, filterAreaRef.current?.offsetHeight ?? 0),
+    [handleScroll]
   )
 
   if (!sessionChecked) {
@@ -581,50 +554,62 @@ export default function App() {
 
   return (
     <div className={styles.app}>
-      <header className={styles.header}>
-        <div className={styles.brand}>
-          <div>
-            <h1 className={styles.title}>CrossGantt for Backlog</h1>
-            <p className={styles.space}>
-              {viewer.space} / {viewer.name}
-            </p>
-          </div>
+      {/*
+       * 上に積むほどガントの高さが削られるため、見出しや件数は置かず、操作ボタンも
+       * 絞り込みの枠へ同居させる。チャートを下へ読み進めている間は枠ごと畳み、
+       * 上へ戻したら出す。畳んでいる間は inert にして、見えない入力へ
+       * フォーカスが移らないようにする。ログイン先のスペースと利用者名は、
+       * それを確かめたくなる唯一の場面であるログアウトボタンの説明に持たせる。
+       */}
+      <div ref={filterAreaRef} className={styles.filterArea} data-hidden={filterHidden} inert={filterHidden}>
+        <div className={styles.filterInner}>
+          <FilterBar
+            filter={filter}
+            onChange={patchFilter}
+            projects={projects}
+            members={members}
+            statuses={statuses}
+            loading={loading}
+            actions={
+              <>
+                <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
+                  再読込
+                </button>
+                <button
+                  type="button"
+                  className={styles.button}
+                  onClick={handleLogout}
+                  title={`${viewer.space} / ${viewer.name} からログアウト`}
+                >
+                  ログアウト
+                </button>
+              </>
+            }
+          />
         </div>
-        <div className={styles.actions}>
-          <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
-            再読込
-          </button>
-          <button type="button" className={styles.button} onClick={handleCopyUrl}>
-            {copied ? 'コピーしました' : 'URL をコピー'}
-          </button>
-          <button type="button" className={styles.button} onClick={handleLogout}>
-            ログアウト
-          </button>
-        </div>
-      </header>
-
-      <FilterBar
-        filter={filter}
-        onChange={patchFilter}
-        projects={projects}
-        members={members}
-        statuses={statuses}
-        loading={loading}
-      />
-
-      <SummaryBar
-        summary={summary}
-        truncated={truncated}
-        noDateTruncated={noDateTruncated}
-        requestCount={requestCount}
-        fetchedAt={fetchedAt}
-        loading={loading}
-      />
+      </div>
 
       {loadError ? (
         <p className={styles.error} role="alert">
           {loadError}
         </p>
+      ) : null}
+
+      {truncated ? (
+        <output className={styles.warning}>
+          件数が多いため一部のみ表示しています。期間やプロジェクトを絞り込んでください。
+        </output>
+      ) : null}
+
+      {/*
+       * 日付未設定の課題は日付条件なしで走査して絞り込むため、対象はプロジェクトの
+       * 全課題になる。打ち切りの案内を上と同じにすると「期間を絞り込んでください」と
+       * 言うことになるが、期間を変えてもこの走査は縮まない。別の案内にする。
+       */}
+      {noDateTruncated ? (
+        <output className={styles.warning}>
+          日付未設定の課題は新しいものから一部のみ拾っています。プロジェクトを絞り込んでください。
+        </output>
       ) : null}
 
       {/*
@@ -645,6 +630,7 @@ export default function App() {
             projectNames={projectNames}
             holidays={holidays}
             loading={loading}
+            onScrollPosition={handleChartScroll}
           />
         )}
         {loading ? (

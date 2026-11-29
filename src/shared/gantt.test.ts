@@ -17,7 +17,6 @@ import {
   relativeLuminance,
   statusColor,
   resolveBar,
-  summarize,
   todayBand,
   weekendBands,
   xOf
@@ -250,23 +249,6 @@ describe('多段のグルーピング', () => {
     const groups = groupIssues([inA], ['category'], TODAY)
     expect(groups[0].children).toEqual([])
     expect(groups[0].issues).toHaveLength(1)
-  })
-})
-
-describe('summarize', () => {
-  it('件数を集計する', () => {
-    const issues = [
-      makeIssue({ id: 1, startDate: '2026-09-01', dueDate: '2026-09-05' }),
-      makeIssue({ id: 2, dueDate: '2026-09-01', startDate: null }),
-      makeIssue({ id: 3, startDate: null, dueDate: null }),
-      makeIssue({ id: 4, startDate: '2026-12-01', dueDate: '2026-12-10' })
-    ]
-    expect(summarize(issues, '2026-09-01', '2026-09-30', TODAY)).toEqual({
-      total: 4,
-      overdue: 2,
-      noDate: 1,
-      inRange: 2
-    })
   })
 })
 

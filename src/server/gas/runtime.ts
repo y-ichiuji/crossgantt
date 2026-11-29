@@ -35,7 +35,7 @@ const LOCK_TIMEOUT_MS = 30_000
 export type GasSettings = {
   /** クライアント ID かシークレットが未設定なら null。 */
   oauth: OAuthConfig | null
-  /** 共有用に表に出す Web アプリの URL。 */
+  /** Web アプリの URL。URL 共有の機能を廃止したため、クライアントでは使っていない。 */
   webAppUrl: string
 }
 

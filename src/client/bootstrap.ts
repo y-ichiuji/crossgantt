@@ -62,18 +62,6 @@ export function loadBootstrap(): Bootstrap {
   return cached
 }
 
-/**
- * 共有用の URL。
- *
- * 画面が動いているのはサンドボックス iframe の中なので、`location.href` を
- * そのままコピーしても他の人が開ける URL にはならない。Web アプリの URL に
- * 表示条件のクエリを付けて組み立てる。
- */
-export function buildShareUrl(query: string): string {
-  const base = loadBootstrap().webAppUrl || (typeof window === 'undefined' ? '' : window.location.origin)
-  return query === '' ? base : `${base}?${query}`
-}
-
 /** テスト用に読み込み済みの設定を捨てる。 */
 export function resetBootstrap(): void {
   cached = null
