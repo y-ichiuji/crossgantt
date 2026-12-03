@@ -3,7 +3,7 @@
  */
 
 import { parseBacklogDate } from '../../shared/date'
-import type { MemberSummary, ProjectSummary, StatusGroup, Viewer } from '../../shared/types'
+import type { MemberSummary, ProjectSummary, ReleaseSummary, StatusGroup, Viewer } from '../../shared/types'
 import type { BacklogProject, BacklogStatus, BacklogUser, BacklogVersion } from './api-types'
 import type { BacklogApiError, BacklogClient } from './client'
 import { isClosedStatus } from './issues'
@@ -103,6 +103,47 @@ export function milestonesDueWithin(versions: BacklogVersion[], from: string, to
     }
   }
   return [...ids].toSorted((a, b) => a - b)
+}
+
+/**
+ * 期限日が指定した日のどれかに当たるマイルストーンの ID。
+ *
+ * アーカイブ済みのものも含める。リリースを終えたマイルストーンはアーカイブされることが
+ * 多く、日付で選んだ過去のリリースを振り返るときに課題が消えてしまうため。
+ */
+export function milestonesDueOn(versions: BacklogVersion[], dates: readonly string[]): number[] {
+  const targets = new Set(dates)
+  const ids = new Set<number>()
+  for (const version of versions) {
+    const due = parseBacklogDate(version.releaseDueDate)
+    if (due && targets.has(due)) {
+      ids.add(version.id)
+    }
+  }
+  return [...ids].toSorted((a, b) => a - b)
+}
+
+/**
+ * マイルストーンを期限日で束ねて、リリースの一覧にする。期限日の昇順に並べる。
+ *
+ * 選択肢に出すものなので、アーカイブ済みと期限の無いものは除く。
+ */
+export function summarizeReleases(versions: BacklogVersion[]): ReleaseSummary[] {
+  const byDate = new Map<string, ReleaseSummary>()
+  for (const version of versions) {
+    const due = parseBacklogDate(version.releaseDueDate)
+    if (!due || version.archived) {
+      continue
+    }
+    const release = byDate.get(due) ?? { dueDate: due, milestones: [] }
+    release.milestones.push({ projectId: version.projectId, name: version.name })
+    byDate.set(due, release)
+  }
+  const releases = [...byDate.values()].toSorted((a, b) => (a.dueDate < b.dueDate ? -1 : 1))
+  for (const release of releases) {
+    release.milestones = release.milestones.toSorted((a, b) => a.projectId - b.projectId || compareByName(a, b))
+  }
+  return releases
 }
 
 /**

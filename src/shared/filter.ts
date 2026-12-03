@@ -10,10 +10,12 @@
  */
 
 import { addDays, addMonths, diffDays, endOfMonth, isDateKey, startOfMonth, todayKey } from './date'
-import type { GroupBy, ViewFilter, Zoom } from './types'
+import { parseReleaseTokens } from './release'
+import type { GroupBy, ViewFilter, ViewMode, Zoom } from './types'
 
-const GROUP_BY_VALUES = new Set<GroupBy>(['assignee', 'project', 'milestone', 'category'])
+const GROUP_BY_VALUES = new Set<GroupBy>(['assignee', 'project', 'milestone', 'category', 'release'])
 const ZOOM_VALUES: Zoom[] = ['day', 'week', 'month']
+const VIEW_VALUES: ViewMode[] = ['gantt', 'summary']
 
 /**
  * グルーピング軸の最大段数（大項目・中項目・小項目）。
@@ -63,7 +65,9 @@ export function defaultFilter(now: number = Date.now()): ViewFilter {
     groupBy: [...DEFAULT_GROUP_BY],
     zoom: 'day',
     includeClosed: false,
-    includeNoDate: false
+    includeNoDate: false,
+    releases: [],
+    view: 'gantt'
   }
 }
 
@@ -253,7 +257,9 @@ export function parseFilter(query: string, now: number = Date.now()): ViewFilter
     groupBy: parseGroupBy(decoded('group'), base.groupBy),
     zoom: parseEnum(decoded('zoom'), ZOOM_VALUES, base.zoom),
     includeClosed: parseBool(decoded('closed'), base.includeClosed),
-    includeNoDate: parseBool(decoded('nodate'), base.includeNoDate)
+    includeNoDate: parseBool(decoded('nodate'), base.includeNoDate),
+    releases: parseReleaseTokens(decoded('release')?.split(',') ?? []),
+    view: parseEnum(decoded('view'), VIEW_VALUES, base.view)
   }
 }
 
@@ -297,6 +303,13 @@ export function filterToQuery(filter: ViewFilter, now: number = Date.now()): str
   }
   if (filter.includeNoDate !== base.includeNoDate) {
     set('nodate', filter.includeNoDate ? '1' : '0')
+  }
+  // `next` と日付だけなので、ID の一覧と同じく符号化しない。
+  if (filter.releases.length > 0) {
+    parts.push(`release=${filter.releases.join(',')}`)
+  }
+  if (filter.view !== base.view) {
+    set('view', filter.view)
   }
   return parts.join('&')
 }

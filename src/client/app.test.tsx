@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { makeIssue, MEMBERS, NOW, PROJECTS, STATUSES } from '../shared/test-fixtures'
+import { makeIssue, MEMBERS, NOW, PROJECTS, RELEASES, STATUSES } from '../shared/test-fixtures'
 import type { ApiEnvelope } from '../shared/types'
 import App from './app'
 import { loadFilterQuery, saveFilterQuery } from './filter-store'
@@ -44,6 +44,9 @@ function defaultResponder(loggedIn: boolean): ScriptRunResponder {
       }
       case 'statuses': {
         return ok(STATUSES)
+      }
+      case 'releases': {
+        return ok(RELEASES)
       }
       case 'holidays': {
         return ok([])
@@ -495,5 +498,66 @@ describe('初期表示条件の復元', () => {
 
     expect((screen.getByLabelText('大項目') as unknown as HTMLSelectElement).value).toBe('project')
     expect(screen.getByRole('button', { name: '日' }).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('リリースでの絞り込み', () => {
+  it('「次回」を今日以降で最も近いリリース日に解決してから課題を取得する', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    // 一覧より先に取りに行って、絞り込みのない取得を挟まないこと。
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
+  })
+
+  it('次回に当たるリリースが無ければ、課題を取りに行かない', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
+    install((call) => (call.name === 'releases' ? ok([]) : defaultResponder(true)(call)))
+
+    render(<App />)
+    expect(await screen.findByText('今日以降に期限を迎えるリリースがありません。')).toBeDefined()
+    expect(callsTo('issues')).toHaveLength(0)
+  })
+
+  it('サマリーで担当者を選ぶと、その担当者で絞ったガントへ移る', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
+    install((call) =>
+      call.name === 'issues'
+        ? ok({
+            issues: [makeIssue({ releaseDates: ['2026-09-16'] })],
+            truncated: false,
+            noDateTruncated: false,
+            requestCount: 1,
+            fetchedAt: new Date().toISOString()
+          })
+        : defaultResponder(true)(call)
+    )
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /山田太郎/u }))
+
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10')
+    })
+    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('表示条件をアドレスバーの URL へ書き出す', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+    const replace = vi.fn()
+    const carrier = window as unknown as { google: { script: Record<string, unknown> } }
+    carrier.google.script.history = { replace }
+
+    render(<App />)
+    await waitFor(() => {
+      expect(replace).toHaveBeenCalled()
+    })
+    expect(replace.mock.lastCall?.[1]).toMatchObject({ projects: '100', release: 'next' })
   })
 })

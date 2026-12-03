@@ -14,12 +14,14 @@ import {
   minorTicks,
   monthTicks,
   readableTextColor,
+  releaseMarks,
   resolveBar,
   statusColor,
   todayBand,
   weekendBands
 } from '../../shared/gantt'
 import type { GanttGroup, IssueBar, TimelineScale } from '../../shared/gantt'
+import { formatDaysLeft, formatHours, isAwaitingReview } from '../../shared/release'
 import type { GanttIssue, Holiday, ViewFilter } from '../../shared/types'
 import type { ScrollPosition } from '../hide-on-scroll'
 import { AssigneeAvatar } from './AssigneeAvatar'
@@ -44,33 +46,76 @@ type Props = {
   loading: boolean
   /** スクロールしたときに縦方向の位置とスクロールできる量を渡す。絞り込み欄の出し入れに使う。 */
   onScrollPosition?: (position: ScrollPosition) => void
+  /**
+   * 絞り込んでいるリリースの期限日（`next` は解決済み）。空なら絞り込んでいない。
+   *
+   * 絞り込んでいるときは、表示期間の外の課題も行に出し、見出しに進み具合を出す。
+   */
+  releaseDates?: readonly string[]
+  /** リリースの期限日から、そこに含まれるマイルストーンの表記を引く表。 */
+  releaseMilestones?: Readonly<Record<string, string>>
+  /** リリース日の線を引く日。 */
+  releaseLines?: readonly string[]
 }
 
 /** 行の高さ（px）。CSS 側の値と合わせること。 */
 const ROW_HEIGHT = 28
 
-export function GanttChart({ issues, filter, today, projectNames, holidays, loading, onScrollPosition }: Props) {
+const NO_DATES: readonly string[] = []
+const NO_MILESTONES: Readonly<Record<string, string>> = {}
+
+export function GanttChart({
+  issues,
+  filter,
+  today,
+  projectNames,
+  holidays,
+  loading,
+  onScrollPosition,
+  releaseDates = NO_DATES,
+  releaseMilestones = NO_MILESTONES,
+  releaseLines = NO_DATES
+}: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   // 子課題を開いている行。キーは `IssueBranch` の `rowKey`。
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
 
   const scale = useMemo(() => buildScale(filter.from, filter.to, filter.zoom), [filter.from, filter.to, filter.zoom])
+  const releaseMode = releaseDates.length > 0
 
+  // リリースで絞り込んでいるときは、表示期間に関係なくリリースの課題をすべて行に出す。
+  // 期間で落とすと、見出しの件数に数えた課題が行には無いことになる。
   const dated = useMemo(
-    () => filterByRange(issues, filter.from, filter.to, today),
-    [issues, filter.from, filter.to, today]
+    () =>
+      releaseMode
+        ? issues.filter((issue) => issue.releaseDates.some((date) => releaseDates.includes(date)))
+        : filterByRange(issues, filter.from, filter.to, today),
+    [issues, filter.from, filter.to, today, releaseMode, releaseDates]
   )
   const groups = useMemo(
-    () => groupIssues(dated, filter.groupBy, today, projectNames),
-    [dated, filter.groupBy, today, projectNames]
+    () => groupIssues(dated, filter.groupBy, today, projectNames, releaseMode ? { releaseDates } : {}),
+    [dated, filter.groupBy, today, projectNames, releaseMode, releaseDates]
   )
   // マイルストーンの期限日で描ける課題も、その期限日が表示期間の外ならチャートに
   // 出ない。どこにも出ずに消えないよう、チャートに出なかったものは一覧へ回す。
+  // リリースで絞り込んでいるときは、取得した課題がすべて行に出ているので要らない。
   const undated = useMemo(() => {
+    if (releaseMode) {
+      return []
+    }
     const shown = new Set(dated.map((issue) => issue.id))
     return issues.filter((issue) => hasNoDate(issue) && !shown.has(issue.id))
-  }, [issues, dated])
+  }, [issues, dated, releaseMode])
+  // リリースで絞り込んでいるときは、進み具合を数えるために完了した課題も取得している。
+  // 行に出すかどうかは、ふだんと同じく「完了を含む」で決める。
+  const showClosed = !releaseMode || filter.includeClosed
+  const releaseMarkList = useMemo(() => releaseMarks(scale, releaseLines), [scale, releaseLines])
+  // 目盛りが 1 日単位のときだけ、リリース日の目盛りに印を付ける。
+  const releaseDayKeys = useMemo(
+    () => new Map(filter.zoom === 'day' ? releaseMarkList.map((mark) => [mark.key, `${mark.label} リリース`]) : []),
+    [releaseMarkList, filter.zoom]
+  )
   // 子課題は表示期間で絞る前の、取得済みの全課題から引く。
   const childIndex = useMemo(() => buildChildIndex(issues), [issues])
 
@@ -91,7 +136,12 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
   const hideTooltip = () => setTooltip(null)
 
   if (dated.length === 0 && undated.length === 0) {
-    return (
+    return releaseMode ? (
+      <div className={styles.empty}>
+        <p>選んだリリースに課題がありません。</p>
+        <p className={styles.emptyHint}>担当者・ステータス・キーワードの条件を見直してください。</p>
+      </div>
+    ) : (
       <div className={styles.empty}>
         <p>表示できる課題がありません。</p>
         <p className={styles.emptyHint}>
@@ -160,6 +210,14 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
             {majors.map((tick) => (
               <div key={tick.key} className={styles.monthLine} style={{ left: tick.left }} />
             ))}
+            {releaseMarkList.map((mark) => (
+              <div
+                key={mark.key}
+                className={styles.releaseLine}
+                data-testid="release-line"
+                style={{ left: mark.left }}
+              />
+            ))}
           </div>
 
           <div className={styles.header}>
@@ -181,7 +239,9 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
                     data-today={tick.key === todayColumn?.key}
                     // 帯は装飾（aria-hidden）なので、祝日の名称はここで伝える。
                     data-holiday={holidayByKey.has(tick.key)}
-                    title={holidayByKey.get(tick.key)}
+                    // 線は装飾（aria-hidden）なので、リリース日であることはここで伝える。
+                    data-release={releaseDayKeys.has(tick.key)}
+                    title={holidayByKey.get(tick.key) ?? releaseDayKeys.get(tick.key)}
                     style={{ left: tick.left, width: tick.width }}
                   >
                     {tick.label}
@@ -199,6 +259,8 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
               today={today}
               collapsed={collapsed}
               onToggle={toggleGroup}
+              progressMilestones={releaseMode ? releaseMilestones : null}
+              showClosed={showClosed}
               childIndex={childIndex}
               expanded={expanded}
               onToggleChildren={toggleChildren}
@@ -251,13 +313,23 @@ function GroupSection({
   group,
   collapsed,
   onToggle,
+  progressMilestones,
+  showClosed,
   ...rowProps
 }: RowProps & {
   group: GanttGroup
   collapsed: Set<string>
   onToggle: (key: string) => void
+  /**
+   * リリースで絞り込んでいるときだけ渡す、期限日からマイルストーンの表記を引く表。
+   * 渡されたら見出しに件数の代わりに進み具合を出す。
+   */
+  progressMilestones: Readonly<Record<string, string>> | null
+  /** 完了した課題の行を出すかどうか。見出しの数には常に含める。 */
+  showClosed: boolean
 }) {
   const isCollapsed = collapsed.has(group.key)
+  const issues = showClosed ? group.issues : group.issues.filter((issue) => !issue.isClosed)
   return (
     <div>
       <div className={styles.groupRow} data-depth={group.depth}>
@@ -276,19 +348,41 @@ function GroupSection({
               <AssigneeAvatar assigneeId={group.assigneeId} assigneeName={group.label} size="md" />
             ) : null}
             <span className={styles.groupName}>{group.label}</span>
-            <span className={styles.groupCount}>{group.issueCount}件</span>
-            {group.overdueCount > 0 ? <span className={styles.overdueBadge}>{group.overdueCount}件遅延</span> : null}
+            {progressMilestones ? null : (
+              <>
+                <span className={styles.groupCount}>{group.issueCount}件</span>
+                {group.overdueCount > 0 ? (
+                  <span className={styles.overdueBadge}>{group.overdueCount}件遅延</span>
+                ) : null}
+              </>
+            )}
           </button>
         </div>
-        <div className={styles.rowTrack} />
+        <div className={styles.rowTrack}>
+          {progressMilestones ? (
+            <GroupProgress
+              group={group}
+              today={rowProps.today}
+              milestones={group.releaseDate ? progressMilestones[group.releaseDate] : undefined}
+            />
+          ) : null}
+        </div>
       </div>
 
       {isCollapsed ? null : (
         <>
           {group.children.map((child) => (
-            <GroupSection key={child.key} group={child} collapsed={collapsed} onToggle={onToggle} {...rowProps} />
+            <GroupSection
+              key={child.key}
+              group={child}
+              collapsed={collapsed}
+              onToggle={onToggle}
+              progressMilestones={progressMilestones}
+              showClosed={showClosed}
+              {...rowProps}
+            />
           ))}
-          {group.issues.map((issue) => (
+          {issues.map((issue) => (
             <IssueBranch
               key={issue.id}
               issue={issue}
@@ -300,6 +394,47 @@ function GroupSection({
           ))}
         </>
       )}
+    </div>
+  )
+}
+
+/**
+ * リリースで絞り込んでいるときの見出しの数字。
+ *
+ * 行ヘッダーの幅には収まらないため、タイムライン側に置く。左の固定カラムの
+ * すぐ右に貼り付けて、横にスクロールしても読めるようにする。
+ * リリース日の段には残り日数と進捗を、それ以外の段には担当者ごとの量を比べる数字を出す。
+ */
+function GroupProgress({ group, today, milestones }: { group: GanttGroup; today: string; milestones?: string }) {
+  const { progress, releaseDate } = group
+  const percent = progress.total > 0 ? Math.round((progress.closed / progress.total) * 100) : 0
+  const hours = `予定 ${formatHours(progress.estimatedHours)}${progress.missingEstimates > 0 ? `（未入力 ${progress.missingEstimates}）` : ''}`
+  return (
+    <div className={styles.groupProgress} data-testid="group-progress">
+      {releaseDate ? (
+        <>
+          <span className={styles.daysLeft} data-past={releaseDate < today}>
+            {formatDaysLeft(today, releaseDate)}
+          </span>
+          {/* 数字は隣の「完了 / 全」で読めるため、棒は飾りとして読み上げから外す。 */}
+          <span className={styles.progressBar} aria-hidden="true">
+            <span className={styles.progressFill} style={{ width: `${percent}%` }} />
+          </span>
+          <span>
+            完了 {progress.closed} / 全 {progress.total}
+          </span>
+        </>
+      ) : null}
+      <span>
+        残り <strong>{progress.remaining}</strong>
+      </span>
+      {progress.awaitingReview > 0 ? (
+        <span className={styles.reviewBadge}>レビュー待ち {progress.awaitingReview}</span>
+      ) : null}
+      {progress.overdue > 0 ? <span className={styles.overdueBadge}>遅延 {progress.overdue}</span> : null}
+      <span className={styles.groupCount}>{hours}</span>
+      {releaseDate ? null : <span className={styles.groupCount}>完了 {progress.closed}</span>}
+      {milestones ? <span className={styles.groupCount}>{milestones}</span> : null}
     </div>
   )
 }
@@ -424,6 +559,11 @@ function IssueRow({
         <AssigneeAvatar assigneeId={issue.assigneeId} assigneeName={issue.assigneeName} />
         <a className={styles.issueLink} href={issue.url} target="_blank" rel="noreferrer" title={label}>
           <span className={styles.issueKey}>{issue.issueKey}</span>
+          {/*
+           * ステータスの色はプロジェクトごとに違うため、色だけではレビュー待ちを見分けにくい。
+           * 名前で判定して、件名の前に印を付ける。
+           */}
+          {isAwaitingReview(issue) ? <span className={styles.reviewTag}>レビュー</span> : null}
           <span className={styles.issueSummary}>{issue.summary}</span>
           {/*
            * バーと同じ色を使う。左カラムとタイムラインのどちらを見ても

@@ -19,6 +19,7 @@ import type {
   IssuesResponse,
   MemberSummary,
   ProjectSummary,
+  ReleaseSummary,
   StatusGroup,
   Viewer
 } from '../shared/types'
@@ -275,10 +276,26 @@ export async function getIssues(query: IssuesQuery, refresh: boolean, signal?: A
   if (query.includeNoDate) {
     params.nodate = '1'
   }
+  if (query.releaseDates.length > 0) {
+    params.releases = query.releaseDates.join(',')
+  }
   if (refresh) {
     params.refresh = '1'
   }
   return call<IssuesResponse>('issues', params, signal)
+}
+
+/** 指定プロジェクト群のリリース（期限日が同じマイルストーンの束）。 */
+export async function getReleases(
+  projectIds: number[],
+  refresh: boolean,
+  signal?: AbortSignal
+): Promise<ReleaseSummary[]> {
+  const params: ApiParams = { projectIds: projectIds.join(',') }
+  if (refresh) {
+    params.refresh = '1'
+  }
+  return call<ReleaseSummary[]>('releases', params, signal)
 }
 
 /**

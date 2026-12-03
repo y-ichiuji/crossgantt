@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { BacklogStatus, BacklogVersion } from './api-types'
-import { groupStatuses, milestonesDueWithin, resolveStatusIds } from './masters'
+import { groupStatuses, milestonesDueOn, milestonesDueWithin, resolveStatusIds, summarizeReleases } from './masters'
 
 function status(id: number, projectId: number, name: string, displayOrder: number): BacklogStatus {
   return { id, projectId, name, color: '#ed8077', displayOrder }
@@ -64,6 +64,44 @@ describe('milestonesDueWithin', () => {
   it('同じ ID が重なっても 1 つにまとめる', () => {
     const due = '2026-09-09T15:00:00Z'
     expect(milestonesDueWithin([version(1, due), version(1, due)], '2026-09-01', '2026-09-30')).toEqual([1])
+  })
+})
+
+describe('リリース', () => {
+  const version = (
+    id: number,
+    projectId: number,
+    name: string,
+    releaseDueDate: string | null,
+    archived = false
+  ): BacklogVersion => ({ id, projectId, name, startDate: null, releaseDueDate, archived })
+
+  // 期限日は UTC の 15:00 で届き、日本時間では翌日になる。どちらも 9/16 と 9/30。
+  const versions = [
+    version(3, 200, '2026.09', '2026-09-29T15:00:00Z'),
+    version(1, 100, 'v1.0', '2026-09-15T15:00:00Z'),
+    version(2, 100, 'v1.1', '2026-09-29T15:00:00Z'),
+    version(4, 100, 'v0.9', '2026-09-15T15:00:00Z', true),
+    version(5, 100, '未定', null)
+  ]
+
+  it('期限日が同じマイルストーンをプロジェクトをまたいで束ね、期限日の順に並べる', () => {
+    expect(summarizeReleases(versions)).toEqual([
+      { dueDate: '2026-09-16', milestones: [{ projectId: 100, name: 'v1.0' }] },
+      {
+        dueDate: '2026-09-30',
+        milestones: [
+          { projectId: 100, name: 'v1.1' },
+          { projectId: 200, name: '2026.09' }
+        ]
+      }
+    ])
+  })
+
+  it('選んだリリース日のマイルストーンは、アーカイブ済みのものも含めて引く', () => {
+    expect(milestonesDueOn(versions, ['2026-09-16'])).toEqual([1, 4])
+    expect(milestonesDueOn(versions, ['2026-09-16', '2026-09-30'])).toEqual([1, 2, 3, 4])
+    expect(milestonesDueOn(versions, ['2026-10-01'])).toEqual([])
   })
 })
 

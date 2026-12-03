@@ -86,6 +86,16 @@
   background: var(--border);
 }
 
+/* リリース日の終わりに引く点線。今日の列や土日の帯と重なっても見分けられるよう、線で描く。 */
+.releaseLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 2px dashed var(--release-line);
+  opacity: 0.6;
+}
+
 /* 今日は線ではなく列そのものを塗って示す。幅は JS 側から渡す。 */
 .today {
   position: absolute;
@@ -153,6 +163,13 @@
 .ticksMinor .tick[data-today='true'] {
   background: var(--today-band);
   color: var(--danger);
+  font-weight: 600;
+}
+
+/* 線はヘッダーの下に隠れるため、目盛りの下端にも同じ色を引く。 */
+.ticksMinor .tick[data-release='true'] {
+  box-shadow: inset 0 -3px 0 var(--release-line);
+  color: var(--release-line);
   font-weight: 600;
 }
 
@@ -278,6 +295,68 @@
 
 .overdueBadge {
   composes: badgeOverdue from '../styles/controls.module.css';
+}
+
+.reviewBadge {
+  composes: badgeReview from '../styles/controls.module.css';
+}
+
+/*
+ * リリースで絞り込んでいるときの見出しの数字。行ヘッダーの幅には収まらないため
+ * タイムライン側に置き、左の固定カラムのすぐ右に貼り付ける。
+ * 行ヘッダー（z-index: 2）より奥に置き、横スクロールで固定カラムを覆わないようにする。
+ */
+.groupProgress {
+  position: sticky;
+  left: var(--row-head-width);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  padding: 0 12px;
+  background: var(--surface-alt);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.daysLeft {
+  font-weight: 600;
+}
+
+.daysLeft[data-past='true'] {
+  color: var(--danger);
+}
+
+.progressBar {
+  position: relative;
+  width: 90px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.progressFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* 件名の前に付けるレビュー待ちの印。ステータスのバッジと形を変えて取り違えないようにする。 */
+.reviewTag {
+  flex: none;
+  align-self: center;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--review-bg);
+  color: var(--review);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
 }
 
 /*

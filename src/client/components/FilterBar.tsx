@@ -3,8 +3,19 @@ import type { ReactNode } from 'react'
 // 型としてだけ参照する（段数の照合に使う）ので、実行時の import は増やさない。
 import type { MAX_GROUP_DEPTH } from '../../shared/filter'
 import { projectColor } from '../../shared/gantt'
-import type { GroupBy, MemberSummary, ProjectSummary, StatusGroup, ViewFilter, Zoom } from '../../shared/types'
+import { formatReleaseDate, NEXT_RELEASE, parseReleaseTokens, resolveReleaseDates } from '../../shared/release'
+import type {
+  GroupBy,
+  MemberSummary,
+  ProjectSummary,
+  ReleaseSummary,
+  StatusGroup,
+  ViewFilter,
+  ViewMode,
+  Zoom
+} from '../../shared/types'
 import { MultiSelect } from './MultiSelect'
+import type { MultiSelectOption } from './MultiSelect'
 
 import styles from './FilterBar.module.css'
 
@@ -14,6 +25,10 @@ type Props = {
   projects: ProjectSummary[]
   members: MemberSummary[]
   statuses: StatusGroup[]
+  /** 選択中のプロジェクトにあるリリース。 */
+  releases: ReleaseSummary[]
+  /** JST における今日。「次回」がどの日に当たるかを出すために使う。 */
+  today: string
   loading: boolean
   /** 右端に並べる操作ボタン（再読込・ログアウトなど）。 */
   actions?: ReactNode
@@ -23,7 +38,29 @@ const GROUP_LABELS: Record<GroupBy, string> = {
   assignee: '担当者別',
   project: 'プロジェクト別',
   milestone: 'マイルストーン別',
+  release: 'リリース日別',
   category: 'カテゴリ別'
+}
+
+const VIEW_LABELS: Record<ViewMode, string> = {
+  gantt: 'ガント',
+  summary: 'サマリー'
+}
+
+/**
+ * リリースの選択肢。先頭に「次回」を置き、続けて期限日の昇順に並べる。
+ *
+ * 選択済みの日付が一覧に無い（共有 URL で開いた、マイルストーンがアーカイブされた）
+ * ときも、外せるように選択肢へ残す。
+ */
+function releaseOptions(releases: ReleaseSummary[], selected: string[], today: string): MultiSelectOption[] {
+  const dates = releases.map((release) => release.dueDate)
+  const next = resolveReleaseDates([NEXT_RELEASE], dates, today)[0]
+  const extra = selected.filter((value) => value !== NEXT_RELEASE && !dates.includes(value))
+  return [
+    { value: NEXT_RELEASE, label: next ? `次回（${formatReleaseDate(next)}）` : '次回（予定なし）' },
+    ...[...dates, ...extra].toSorted().map((date) => ({ value: date, label: formatReleaseDate(date) }))
+  ]
 }
 
 /**
@@ -63,9 +100,26 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
 }
 
 /** 表示条件を操作するツールバー。 */
-export function FilterBar({ filter, onChange, projects, members, statuses, loading, actions }: Props) {
+export function FilterBar({ filter, onChange, projects, members, statuses, releases, today, loading, actions }: Props) {
   return (
     <div className={styles.bar}>
+      <fieldset className={styles.zoomField}>
+        <legend className={styles.zoomLabel}>表示</legend>
+        <div className={styles.zoomGroup}>
+          {(Object.keys(VIEW_LABELS) as ViewMode[]).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={styles.zoomButton}
+              onClick={() => onChange({ view: value })}
+              aria-pressed={value === filter.view}
+            >
+              {VIEW_LABELS[value]}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
       <MultiSelect
         label="プロジェクト"
         emptyLabel="未選択"
@@ -77,6 +131,16 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         }))}
         selected={filter.projectIds.map(String)}
         onChange={(values) => onChange({ projectIds: values.map(Number) })}
+      />
+
+      <MultiSelect
+        label="リリース"
+        emptyLabel="指定なし"
+        options={releaseOptions(releases, filter.releases, today)}
+        selected={filter.releases}
+        // URL から読み直したときと同じ並びにそろえる。
+        onChange={(values) => onChange({ releases: parseReleaseTokens(values) })}
+        disabled={loading}
       />
 
       <MultiSelect

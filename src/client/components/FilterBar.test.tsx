@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { defaultFilter } from '../../shared/filter'
-import { MEMBERS, NOW, PROJECTS, STATUSES } from '../../shared/test-fixtures'
+import { MEMBERS, NOW, PROJECTS, RELEASES, STATUSES, TODAY } from '../../shared/test-fixtures'
 import { FilterBar } from './FilterBar'
 
 function setup(props: Partial<React.ComponentProps<typeof FilterBar>> = {}) {
@@ -15,6 +15,8 @@ function setup(props: Partial<React.ComponentProps<typeof FilterBar>> = {}) {
       projects={PROJECTS}
       members={MEMBERS}
       statuses={STATUSES}
+      releases={RELEASES}
+      today={TODAY}
       loading={false}
       {...props}
     />

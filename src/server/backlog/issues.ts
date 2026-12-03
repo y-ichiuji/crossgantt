@@ -60,6 +60,13 @@ export type FetchIssuesParams = {
    * マイルストーンの期限日で表示するため取得する。
    */
   milestoneIds: number[]
+  /**
+   * 選んだリリースに属するマイルストーンの ID。
+   *
+   * 空でなければリリースで絞り込む。表示期間と日付未設定の走査は使わず、これらの
+   * マイルストーンが付いた課題を日付に関係なくすべて取得する。
+   */
+  releaseMilestoneIds: number[]
 }
 
 export type FetchIssuesResult = {
@@ -75,8 +82,9 @@ export type FetchIssuesResult = {
  * - `dated`: 課題自身の日付が表示期間に重なるものを探す
  * - `milestone`: 期限日が表示期間内のマイルストーンで探す。課題自身の日付が無いものだけを採用する
  * - `noDate`: 日付条件なしで走査する。日付が未設定の課題だけを採用する
+ * - `release`: 選んだリリースのマイルストーンで探す。日付に関係なくすべて採用する
  */
-type QueryKind = 'dated' | 'milestone' | 'noDate'
+type QueryKind = 'dated' | 'milestone' | 'noDate' | 'release'
 
 /** 1 種類の検索条件。 */
 type IssueQuery = {
@@ -238,8 +246,30 @@ function relaxFilters(
   return { assigneeIds, statusIds, local }
 }
 
+/**
+ * リリースで絞り込むときの検索条件を組み立てる。
+ *
+ * マイルストーンはプロジェクトに属するため、プロジェクトの条件は付けない。
+ * 条件を緩める基準には日付の条件を足さない URL を使う。マイルストーン ID は
+ * プロジェクト ID と同じ桁の正の整数なので、`relaxFilters` の見積もりがそのまま通じる。
+ */
+function planReleaseQueries(space: string, params: FetchIssuesParams): QueryPlan {
+  const { assigneeIds, statusIds, local } = relaxFilters(space, params, [{}])
+  const base = baseParams(params, assigneeIds, statusIds)
+  const fits = (milestoneIds: number[]) =>
+    queryUrlLength(space, { ...base, 'milestoneId[]': milestoneIds }) <= MAX_URL_LENGTH
+  const queries = splitIds(params.releaseMilestoneIds, fits).map((milestoneIds): IssueQuery => ({
+    params: { ...base, 'milestoneId[]': milestoneIds },
+    kind: 'release'
+  }))
+  return { queries, ...local }
+}
+
 /** 検索条件の一覧を組み立てる。 */
 function planQueries(space: string, params: FetchIssuesParams): QueryPlan {
+  if (params.releaseMilestoneIds.length > 0) {
+    return planReleaseQueries(space, params)
+  }
   const dateQueries = buildDateQueries(params.from, params.to)
   const { assigneeIds, statusIds, local } = relaxFilters(space, params, dateQueries)
   const base = baseParams(params, assigneeIds, statusIds)
@@ -344,6 +374,18 @@ function earliestReleaseDueDate(versions: BacklogVersion[]): string | null {
   return earliest
 }
 
+/** マイルストーンの期限日を、重複を除いて昇順に並べる。期限の無いものは除く。 */
+function releaseDatesOf(versions: BacklogVersion[]): string[] {
+  const dates = new Set<string>()
+  for (const version of versions) {
+    const due = parseBacklogDate(version.releaseDueDate)
+    if (due) {
+      dates.add(due)
+    }
+  }
+  return [...dates].toSorted()
+}
+
 /** Backlog の課題を描画用の形へ正規化する。 */
 export function normalizeIssue(space: string, projectKeys: Record<number, string>, issue: BacklogIssue): GanttIssue {
   const projectKey = projectKeys[issue.projectId] ?? issue.issueKey.replace(/-\d+$/u, '')
@@ -367,6 +409,7 @@ export function normalizeIssue(space: string, projectKeys: Record<number, string
     parentIssueId: issue.parentIssueId ?? null,
     milestoneNames: (issue.milestone ?? []).map((version) => version.name),
     milestoneDueDate: earliestReleaseDueDate(issue.milestone ?? []),
+    releaseDates: releaseDatesOf(issue.milestone ?? []),
     categoryNames: (issue.category ?? []).map((category) => category.name)
   }
 }
@@ -387,7 +430,7 @@ function keepsIssue(raw: BacklogIssue, kind: QueryKind, local: LocalFilters): bo
   // 日付条件なしのクエリは全課題を返してしまうため、日付未設定のものだけを採用する。
   // マイルストーンのクエリも同じ。課題自身に日付があれば、その日付で表示期間に
   // 重なるかが決まり、重なるものは日付のクエリが拾っている。
-  if (kind !== 'dated' && (raw.startDate || raw.dueDate)) {
+  if ((kind === 'milestone' || kind === 'noDate') && (raw.startDate || raw.dueDate)) {
     return false
   }
   if (local.assignees && !local.assignees.has(raw.assignee?.id ?? -1)) {
