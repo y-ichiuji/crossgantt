@@ -24,6 +24,13 @@ export type GanttIssue = {
   actualHours: number | null
   parentIssueId: number | null
   milestoneNames: string[]
+  /**
+   * 付いているマイルストーンの期限日のうち、いちばん早いもの（yyyy-MM-dd）。
+   * 期限の設定されたマイルストーンが無ければ null。
+   *
+   * 課題自身に開始日も期限日も無いときだけ、この日で表示する。
+   */
+  milestoneDueDate: string | null
   categoryNames: string[]
 }
 

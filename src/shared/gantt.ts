@@ -25,8 +25,9 @@ import type { GanttIssue, GroupBy, Holiday, Zoom } from './types'
  * - `range`: 開始日と期限日の両方がある通常のバー
  * - `due-marker`: 期限日のみ。1 日分のマーカーとして描画する
  * - `open-ended`: 開始日のみ。開始日から今日までを終端不明のバーとして描画する
+ * - `milestone-marker`: 課題に日付が無く、マイルストーンの期限日だけがある。1 日分のマーカーとして描画する
  */
-export type BarKind = 'range' | 'due-marker' | 'open-ended'
+export type BarKind = 'range' | 'due-marker' | 'open-ended' | 'milestone-marker'
 
 export type IssueBar = {
   kind: BarKind
@@ -35,7 +36,21 @@ export type IssueBar = {
 }
 
 /**
- * 課題からバーの期間を決める。日付が一切設定されていない課題は null を返す。
+ * 課題の期限として扱う日。
+ *
+ * 課題自身の期限日を優先する。開始日も期限日も無い課題に限り、マイルストーンの
+ * 期限日で代える。開始日だけの課題は「始めたが終わりが決まっていない」ものとして
+ * 描くため、マイルストーンの期限日では代えない。
+ */
+export function effectiveDueDate(issue: GanttIssue): string | null {
+  if (issue.dueDate) {
+    return issue.dueDate
+  }
+  return issue.startDate ? null : issue.milestoneDueDate
+}
+
+/**
+ * 課題からバーの期間を決める。表示に使える日付が無い課題は null を返す。
  */
 export function resolveBar(issue: GanttIssue, today: string): IssueBar | null {
   const { startDate, dueDate } = issue
@@ -45,25 +60,55 @@ export function resolveBar(issue: GanttIssue, today: string): IssueBar | null {
     const [start, end] = toTime(startDate) <= toTime(dueDate) ? [startDate, dueDate] : [dueDate, startDate]
     return { kind: 'range', start, end }
   }
-  if (!startDate && dueDate) {
-    return { kind: 'due-marker', start: dueDate, end: dueDate }
-  }
-  if (startDate && !dueDate) {
+  if (startDate) {
     const end = toTime(today) > toTime(startDate) ? today : startDate
     return { kind: 'open-ended', start: startDate, end }
+  }
+  const due = effectiveDueDate(issue)
+  if (due) {
+    return { kind: dueDate ? 'due-marker' : 'milestone-marker', start: due, end: due }
   }
   return null
 }
 
-/** 期限超過かつ未完了なら true。 */
-export function isOverdue(issue: GanttIssue, today: string): boolean {
-  if (issue.isClosed || !issue.dueDate) {
-    return false
+/**
+ * 期間として見せる文字列。ツールチップとバーの読み上げで同じ表記にする。
+ *
+ * 開始日だけの課題のバーは今日までを描くが、それは終わりが決まっていないことの
+ * 見せ方であって期限ではない。文字では「期限未設定」と伝える。
+ */
+export function formatPeriod(issue: GanttIssue): string {
+  const { startDate, dueDate } = issue
+  if (startDate && dueDate) {
+    const [start, end] = toTime(startDate) <= toTime(dueDate) ? [startDate, dueDate] : [dueDate, startDate]
+    return `${formatShort(start)} 〜 ${formatShort(end)}`
   }
-  return toTime(issue.dueDate) < toTime(today)
+  if (startDate) {
+    return `${formatShort(startDate)} 〜 (期限未設定)`
+  }
+  const due = effectiveDueDate(issue)
+  if (due) {
+    return dueDate ? `期限 ${formatShort(due)}` : `マイルストーン期限 ${formatShort(due)}`
+  }
+  return '日付未設定'
 }
 
-/** 日付が一切設定されていない課題なら true。 */
+/** 期限超過かつ未完了なら true。期限はマイルストーンで代えたものを含む。 */
+export function isOverdue(issue: GanttIssue, today: string): boolean {
+  const due = effectiveDueDate(issue)
+  if (issue.isClosed || !due) {
+    return false
+  }
+  return toTime(due) < toTime(today)
+}
+
+/**
+ * 課題自身に開始日も期限日も無いなら true。
+ *
+ * マイルストーンの期限日で描ける課題も含む。そうした課題でも期限日が表示期間の
+ * 外ならチャートには出ないため、「日付未設定」の一覧から外すかどうかは
+ * 呼び出し側がチャートに出したかどうかで決める。
+ */
 export function hasNoDate(issue: GanttIssue): boolean {
   return !issue.startDate && !issue.dueDate
 }
@@ -210,15 +255,18 @@ type Bucket = {
   seen: Set<number>
 }
 
-/** 課題の並び順。開始日 → 期限日 → 課題キーの順で安定ソートする。 */
+/**
+ * 課題の並び順。開始日 → 期限日 → 課題キーの順で安定ソートする。
+ * 期限日はマイルストーンで代えたものを使い、バーの位置と並びを揃える。
+ */
 function compareIssues(a: GanttIssue, b: GanttIssue): number {
-  const aKey = a.startDate ?? a.dueDate ?? '9999-12-31'
-  const bKey = b.startDate ?? b.dueDate ?? '9999-12-31'
+  const aDue = effectiveDueDate(a) ?? '9999-12-31'
+  const bDue = effectiveDueDate(b) ?? '9999-12-31'
+  const aKey = a.startDate ?? aDue
+  const bKey = b.startDate ?? bDue
   if (aKey !== bKey) {
     return aKey < bKey ? -1 : 1
   }
-  const aDue = a.dueDate ?? '9999-12-31'
-  const bDue = b.dueDate ?? '9999-12-31'
   if (aDue !== bDue) {
     return aDue < bDue ? -1 : 1
   }
@@ -323,6 +371,31 @@ export function groupIssues(
     insert(roots, '', issue, 0, groupBy, today, projectNames)
   }
   return finalize(roots)
+}
+
+/**
+ * 親課題 ID から子課題の一覧を引く表。子課題は課題の並び順で並べる。
+ *
+ * 渡された課題（取得済みのもの）の中だけで親子を結ぶ。絞り込みで外れた子課題は
+ * 現れない。孫課題は、子課題の ID でもう一度引けば辿れる。
+ */
+export function buildChildIndex(issues: GanttIssue[]): Map<number, GanttIssue[]> {
+  const index = new Map<number, GanttIssue[]>()
+  for (const issue of issues) {
+    if (issue.parentIssueId === null || issue.parentIssueId === issue.id) {
+      continue
+    }
+    const siblings = index.get(issue.parentIssueId)
+    if (siblings) {
+      siblings.push(issue)
+    } else {
+      index.set(issue.parentIssueId, [issue])
+    }
+  }
+  for (const [parentId, children] of index) {
+    index.set(parentId, children.toSorted(compareIssues))
+  }
+  return index
 }
 
 // --- タイムラインの座標計算 ---

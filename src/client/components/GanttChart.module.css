@@ -280,6 +280,39 @@
   composes: badgeOverdue from '../styles/controls.module.css';
 }
 
+/*
+ * 子課題・孫課題を開閉するボタン。子課題の無い行にも同じ幅の空きとして置き、
+ * 課題キーの位置を揃える。
+ */
+.childToggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  /* 押し損ねないよう、行の高さに収まる範囲で大きめに取る。 */
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+button.childToggle:hover {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+/*
+ * 親の直下に重ねて出した子課題・孫課題の行。字下げはグループの段と同じ幅なので、
+ * 左端に線を引いて、通常の行（同じ課題が別にもう 1 行ある）と見分けられるようにする。
+ */
+.row[data-child='true'] .rowHead {
+  box-shadow: inset 3px 0 0 var(--border-strong);
+}
+
 /* 行ヘッダーの残り幅いっぱいに広げ、末尾のステータスバッジを右端へ寄せる。 */
 .issueLink {
   display: flex;
@@ -350,9 +383,18 @@
 }
 
 /* 期限日だけの課題は 1 日分のマーカーとして斜めに描く。 */
-.bar[data-kind='due-marker'] {
+.bar[data-kind='due-marker'],
+.bar[data-kind='milestone-marker'] {
   border-radius: 3px;
   transform: skewX(-12deg);
+}
+
+/*
+ * マイルストーンの期限日で代えたマーカーは点線で縁取り、課題自身の期限と見分ける。
+ * 遅延の印は box-shadow で描くため、縁取りは border に分けて両方を出せるようにする。
+ */
+.bar[data-kind='milestone-marker'] {
+  border: 1px dashed rgba(0, 0, 0, 0.55);
 }
 
 /* 終端が確定していないことを示すため右端をぼかす。 */

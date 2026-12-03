@@ -27,15 +27,17 @@ import { needsRefresh, OAuthError, refreshTokens } from './auth/oauth'
 import type { OAuthConfig } from './auth/oauth'
 import { clearSession, readSession, writeSession } from './auth/session'
 import type { SessionRecord, UserStore } from './auth/session'
-import type { BacklogStatus, BacklogUser } from './backlog/api-types'
+import type { BacklogStatus, BacklogUser, BacklogVersion } from './backlog/api-types'
 import { BacklogApiError, BacklogClient } from './backlog/client'
 import { fetchGanttIssues } from './backlog/issues'
 import {
   fetchProjectMembers,
   fetchProjects,
   fetchProjectStatuses,
+  fetchProjectVersions,
   groupStatuses,
   mergeMembers,
+  milestonesDueWithin,
   resolveStatusIds
 } from './backlog/masters'
 import type { JsonCache } from './cache'
@@ -64,7 +66,7 @@ const ISSUES_TTL = 3 * 60
  * 原因が分かりにくい）。版をキーに混ぜて、古い内容は引かないようにする。
  * `GanttIssue` の形を変えたら必ずこの値を上げること。
  */
-const ISSUES_SCHEMA_VERSION = '2'
+const ISSUES_SCHEMA_VERSION = '3'
 
 /**
  * アイコン画像のキャッシュ秒数。
@@ -271,37 +273,75 @@ function cachedPerProject<T>(
 }
 
 /**
- * ステータス一覧をキャッシュ経由で取得する。キーの定義を 1 か所に保つため関数にしている。
+ * プロジェクトごとの取得結果から、取得できたものだけを取り出す。
  *
- * 取れなかったプロジェクトがあれば、一時的な失敗として投げる。ここで欠けたまま
- * 返すと `resolveStatusIds` が返す ID 群からそのプロジェクトのカスタムステータスが
- * 落ち、その ID 群で課題を引くため、該当する課題が 1 件も返らない。打ち切りではない
- * ので `truncated` も立たず、画面では「該当なし」と見分けが付かない。しかもその結果は
- * 課題のキャッシュに載るため、Backlog が復旧してもしばらく配り続けることになる。
+ * 一時的な失敗（429 や 5xx）があれば投げる。課題検索の条件に効くマスタ情報が欠けたまま
+ * 進むと、欠けた課題の一覧が課題のキャッシュに載り、Backlog が復旧してもしばらく
+ * 配り続けることになる。しかも打ち切りではないので画面では欠けに気づけない。
  *
- * 403 や 404 だけは例外とする。参加から外された直後などプロジェクト側が理由であり、
- * 待っても変わらない。ここで投げると 1 つの死んだプロジェクトで画面全体が開かなく
- * なるため、記録に残したうえで残りを返す。
+ * 403 や 404 だけは記録に残して読み飛ばす。参加から外された直後などプロジェクト側が
+ * 理由であり、待っても変わらない。ここで投げると 1 つの死んだプロジェクトで画面全体が
+ * 開かなくなる。
+ *
+ * @param subject 失敗の案内に入れる、取得しようとしたものの名前。
  */
-function cachedStatusGroups(ctx: ApiContext, authed: Authed, projectIds: number[], bypass: boolean): StatusGroup[] {
-  const lists = cachedPerProject<BacklogStatus>(ctx, 'statuses', authed.scope, projectIds, bypass, (ids) =>
-    fetchProjectStatuses(authed.client, ids)
-  )
-  const fetched: BacklogStatus[][] = []
+function settledLists<T>(
+  ctx: ApiContext,
+  lists: (T[] | BacklogApiError)[],
+  projectIds: number[],
+  subject: string
+): T[][] {
+  const fetched: T[][] = []
   for (const [index, list] of lists.entries()) {
     if (!(list instanceof BacklogApiError)) {
       fetched.push(list)
       continue
     }
     if (list.status !== 403 && list.status !== 404) {
-      throw new ApiFailure(503, 'ステータス情報を取得できませんでした。少し待ってからやり直してください')
+      throw new ApiFailure(503, `${subject}を取得できませんでした。少し待ってからやり直してください`)
     }
-    ctx.log(`ステータス情報を取得できませんでした (projectId=${projectIds[index]})`, list)
+    ctx.log(`${subject}を取得できませんでした (projectId=${projectIds[index]})`, list)
   }
+  return fetched
+}
+
+/**
+ * ステータス一覧をキャッシュ経由で取得する。キーの定義を 1 か所に保つため関数にしている。
+ *
+ * 取れなかったプロジェクトの扱いは `settledLists` のとおり。ステータスが欠けると
+ * `resolveStatusIds` が返す ID 群からそのプロジェクトのカスタムステータスが落ち、
+ * その ID 群で課題を引くため、該当する課題が 1 件も返らない。
+ */
+function cachedStatusGroups(ctx: ApiContext, authed: Authed, projectIds: number[], bypass: boolean): StatusGroup[] {
+  const lists = cachedPerProject<BacklogStatus>(ctx, 'statuses', authed.scope, projectIds, bypass, (ids) =>
+    fetchProjectStatuses(authed.client, ids)
+  )
+  const fetched = settledLists(ctx, lists, projectIds, 'ステータス情報')
   if (projectIds.length > 0 && fetched.length === 0) {
     throw new ApiFailure(503, 'ステータス情報を取得できませんでした。少し待ってからやり直してください')
   }
   return groupStatuses(fetched.flat())
+}
+
+/**
+ * 期限日が表示期間内にあるマイルストーンの ID を、キャッシュ経由で集める。
+ *
+ * 取れなかったプロジェクトの扱いは `settledLists` のとおりで、403 や 404 なら
+ * そのプロジェクトの補いだけを諦める。マイルストーンの期限日の変更は、キャッシュが
+ * 切れるまで（最大 `MASTER_TTL`）か「再読込」まで反映されない。
+ */
+function cachedMilestoneIds(
+  ctx: ApiContext,
+  authed: Authed,
+  projectIds: number[],
+  range: { from: string; to: string },
+  bypass: boolean
+): number[] {
+  const lists = cachedPerProject<BacklogVersion>(ctx, 'versions', authed.scope, projectIds, bypass, (ids) =>
+    fetchProjectVersions(authed.client, ids)
+  )
+  const fetched = settledLists(ctx, lists, projectIds, 'マイルストーン情報')
+  return milestonesDueWithin(fetched.flat(), range.from, range.to)
 }
 
 /**
@@ -449,7 +489,8 @@ function handleIssues(ctx: ApiContext, params: ApiParams): IssuesResponse {
       from,
       to,
       keyword,
-      includeNoDate
+      includeNoDate,
+      milestoneIds: cachedMilestoneIds(ctx, authed, projectIds, { from, to }, bypass)
     })
 
     return {

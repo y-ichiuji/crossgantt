@@ -46,6 +46,12 @@ describe('IssueTooltip', () => {
     expect(screen.getByText('9/1 〜 (期限未設定)')).toBeDefined()
   })
 
+  it('日付が無くマイルストーンに期限があれば、その期限を表示する', () => {
+    const issue = makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' })
+    render(<IssueTooltip state={state({ issue })} />)
+    expect(screen.getByText('マイルストーン期限 9/30')).toBeDefined()
+  })
+
   it('どちらも無ければ日付未設定と表示する', () => {
     render(<IssueTooltip state={state({ issue: makeIssue({ startDate: null, dueDate: null }) })} />)
     expect(screen.getByText('日付未設定')).toBeDefined()

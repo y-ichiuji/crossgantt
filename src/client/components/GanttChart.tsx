@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 
-import { formatShort } from '../../shared/date'
+import { overlaps } from '../../shared/date'
 import {
   barGeometry,
+  buildChildIndex,
   buildScale,
   filterByRange,
+  formatPeriod,
   groupIssues,
   holidayBands,
   hasNoDate,
@@ -17,7 +19,7 @@ import {
   todayBand,
   weekendBands
 } from '../../shared/gantt'
-import type { GanttGroup, TimelineScale } from '../../shared/gantt'
+import type { GanttGroup, IssueBar, TimelineScale } from '../../shared/gantt'
 import type { GanttIssue, Holiday, ViewFilter } from '../../shared/types'
 import type { ScrollPosition } from '../hide-on-scroll'
 import { AssigneeAvatar } from './AssigneeAvatar'
@@ -49,6 +51,8 @@ const ROW_HEIGHT = 28
 
 export function GanttChart({ issues, filter, today, projectNames, holidays, loading, onScrollPosition }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  // 子課題を開いている行。キーは `IssueBranch` の `rowKey`。
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
 
   const scale = useMemo(() => buildScale(filter.from, filter.to, filter.zoom), [filter.from, filter.to, filter.zoom])
@@ -61,7 +65,14 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
     () => groupIssues(dated, filter.groupBy, today, projectNames),
     [dated, filter.groupBy, today, projectNames]
   )
-  const undated = useMemo(() => issues.filter(hasNoDate), [issues])
+  // マイルストーンの期限日で描ける課題も、その期限日が表示期間の外ならチャートに
+  // 出ない。どこにも出ずに消えないよう、チャートに出なかったものは一覧へ回す。
+  const undated = useMemo(() => {
+    const shown = new Set(dated.map((issue) => issue.id))
+    return issues.filter((issue) => hasNoDate(issue) && !shown.has(issue.id))
+  }, [issues, dated])
+  // 子課題は表示期間で絞る前の、取得済みの全課題から引く。
+  const childIndex = useMemo(() => buildChildIndex(issues), [issues])
 
   const majors = useMemo(() => monthTicks(scale), [scale])
   const minors = useMemo(() => minorTicks(scale, filter.zoom), [scale, filter.zoom])
@@ -70,17 +81,8 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
   const holidayByKey = useMemo(() => new Map(holidayBandList.map((band) => [band.key, band.label])), [holidayBandList])
   const todayColumn = useMemo(() => todayBand(scale, filter.zoom, today), [scale, filter.zoom, today])
 
-  const toggleGroup = (key: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) {
-        next.delete(key)
-      } else {
-        next.add(key)
-      }
-      return next
-    })
-  }
+  const toggleGroup = (key: string) => setCollapsed((prev) => toggled(prev, key))
+  const toggleChildren = (key: string) => setExpanded((prev) => toggled(prev, key))
 
   const showTooltip = (issue: GanttIssue, event: { clientX: number; clientY: number }) => {
     setTooltip({ issue, x: event.clientX, y: event.clientY, overdue: isOverdue(issue, today) })
@@ -197,6 +199,9 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
               today={today}
               collapsed={collapsed}
               onToggle={toggleGroup}
+              childIndex={childIndex}
+              expanded={expanded}
+              onToggleChildren={toggleChildren}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
             />
@@ -213,9 +218,25 @@ export function GanttChart({ issues, filter, today, projectNames, holidays, load
   )
 }
 
+/** 集合に `key` が無ければ足し、あれば除いた新しい集合を返す。 */
+function toggled(set: Set<string>, key: string): Set<string> {
+  const next = new Set(set)
+  if (next.has(key)) {
+    next.delete(key)
+  } else {
+    next.add(key)
+  }
+  return next
+}
+
 type RowProps = {
   scale: TimelineScale
   today: string
+  /** 親課題 ID から子課題を引く表。 */
+  childIndex: Map<number, GanttIssue[]>
+  /** 子課題を開いている行の `rowKey`。 */
+  expanded: Set<string>
+  onToggleChildren: (rowKey: string) => void
   onShowTooltip: (issue: GanttIssue, event: { clientX: number; clientY: number }) => void
   onHideTooltip: () => void
 }
@@ -268,7 +289,14 @@ function GroupSection({
             <GroupSection key={child.key} group={child} collapsed={collapsed} onToggle={onToggle} {...rowProps} />
           ))}
           {group.issues.map((issue) => (
-            <IssueRow key={issue.id} issue={issue} depth={group.depth + 1} {...rowProps} />
+            <IssueBranch
+              key={issue.id}
+              issue={issue}
+              depth={group.depth + 1}
+              rowKey={`${group.key}#${issue.id}`}
+              ancestors={[]}
+              {...rowProps}
+            />
           ))}
         </>
       )}
@@ -276,32 +304,123 @@ function GroupSection({
   )
 }
 
-/** 課題 1 件ぶんの行。左に課題名、右にバーを置く。 */
+/**
+ * 課題の行と、開いていればその子課題・孫課題の行。
+ *
+ * 子課題は通常の一覧にも出ているが、親の直下にも重ねて出す。親子の関係を
+ * 並びで追えるようにするためで、件数や遅延の数には足さない。
+ */
+function IssueBranch({
+  issue,
+  depth,
+  rowKey,
+  ancestors,
+  ...rowProps
+}: RowProps & {
+  issue: GanttIssue
+  depth: number
+  /**
+   * 開閉状態を覚えるキー。グループのキーに親からの課題 ID の道筋を連ねる。
+   * 同じ課題が別のグループや別の親の下に現れても、それぞれ別に開閉できる。
+   */
+  rowKey: string
+  /** 祖先の課題 ID。親子が輪になった壊れたデータで無限に開かないようにする。 */
+  ancestors: number[]
+}) {
+  // 開閉に使う 3 つはここで使い切り、残りは行の描画へそのまま渡す。
+  const { childIndex, expanded, onToggleChildren, ...rowDisplayProps } = rowProps
+  const lineage = [...ancestors, issue.id]
+  const children = (childIndex.get(issue.id) ?? []).filter((child) => !lineage.includes(child.id))
+  const isExpanded = children.length > 0 && expanded.has(rowKey)
+  return (
+    <>
+      <IssueRow
+        issue={issue}
+        depth={depth}
+        childCount={children.length}
+        isExpanded={isExpanded}
+        onToggleChildren={() => onToggleChildren(rowKey)}
+        isChild={ancestors.length > 0}
+        {...rowDisplayProps}
+      />
+      {isExpanded
+        ? children.map((child) => (
+            <IssueBranch
+              key={child.id}
+              issue={child}
+              depth={depth + 1}
+              rowKey={`${rowKey}>${child.id}`}
+              ancestors={lineage}
+              {...rowProps}
+            />
+          ))
+        : null}
+    </>
+  )
+}
+
+/**
+ * 課題 1 件ぶんの行。左に課題名、右にバーを置く。
+ *
+ * 子課題は表示期間で絞る前の課題から引くため、日付が無いものや表示期間の外に
+ * あるものも来る。そのときはバーの無い行にする。期間の端へ寄せて描くと、
+ * そこが期日であるかのように見えてしまう。
+ */
 function IssueRow({
   issue,
   depth,
+  childCount,
+  isExpanded,
+  onToggleChildren,
   scale,
   today,
   onShowTooltip,
-  onHideTooltip
-}: RowProps & { issue: GanttIssue; depth: number }) {
-  const bar = resolveBar(issue, today)
-  if (!bar) {
-    return null
-  }
-  const geometry = barGeometry(bar, scale)
-  const overdue = isOverdue(issue, today)
+  onHideTooltip,
+  isChild
+}: Pick<RowProps, 'scale' | 'today' | 'onShowTooltip' | 'onHideTooltip'> & {
+  issue: GanttIssue
+  depth: number
+  /** 開閉の対象になる子課題の数。0 なら開閉ボタンを出さない。 */
+  childCount: number
+  isExpanded: boolean
+  onToggleChildren: () => void
+  /** 親の直下に重ねて出した子課題・孫課題の行かどうか。通常の行と見分けられるようにする。 */
+  isChild: boolean
+}) {
+  const resolved = resolveBar(issue, today)
+  const bar = resolved && overlaps(resolved.start, resolved.end, scale.from, scale.to) ? resolved : null
   // Backlog のガントチャートと同じく、バーの色はステータスで決める。
   const background = statusColor(issue)
   // 行ヘッダーのステータスバッジは文字を内側に抱えるため、色に応じて読める文字色を選ぶ。
   const foreground = readableTextColor(background)
-
   const label = `${issue.issueKey} ${issue.summary}`
-  const period = bar.start === bar.end ? formatShort(bar.start) : `${formatShort(bar.start)}〜${formatShort(bar.end)}`
 
   return (
-    <div className={styles.row} style={{ contentVisibility: 'auto', containIntrinsicSize: `${ROW_HEIGHT}px` }}>
+    <div
+      className={styles.row}
+      data-child={isChild}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: `${ROW_HEIGHT}px` }}
+    >
       <div className={styles.rowHead} style={{ '--group-depth': depth } as React.CSSProperties}>
+        {/*
+         * 子課題が無い行にも同じ幅の空きを置き、課題キーの位置を縦に揃える。
+         * ボタンは課題へのリンク（`<a>`）の外に置き、対話要素を入れ子にしない。
+         */}
+        {childCount > 0 ? (
+          <button
+            type="button"
+            className={styles.childToggle}
+            aria-expanded={isExpanded}
+            aria-label={`${issue.issueKey} の子課題 ${childCount}件`}
+            // 絞り込みで外れた子課題は数えないため、Backlog 上の子課題数とは限らない。
+            title={`取得済みの子課題 ${childCount}件`}
+            onClick={onToggleChildren}
+          >
+            <span aria-hidden="true">{isExpanded ? '▼' : '▶'}</span>
+          </button>
+        ) : (
+          <span className={styles.childToggle} aria-hidden="true" />
+        )}
         <AssigneeAvatar assigneeId={issue.assigneeId} assigneeName={issue.assigneeName} />
         <a className={styles.issueLink} href={issue.url} target="_blank" rel="noreferrer" title={label}>
           <span className={styles.issueKey}>{issue.issueKey}</span>
@@ -325,52 +444,92 @@ function IssueRow({
         </a>
       </div>
       <div className={styles.rowTrack}>
-        <a
-          className={styles.bar}
-          data-testid="gantt-bar"
-          data-kind={bar.kind}
-          data-overdue={overdue}
-          data-closed={issue.isClosed}
-          data-clip-start={geometry.clippedStart}
-          data-clip-end={geometry.clippedEnd}
-          style={{
-            left: geometry.left,
-            width: geometry.width,
-            backgroundColor: background
-          }}
-          href={issue.url}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`${label}（${period}、${issue.statusName}）`}
-          onMouseEnter={(event) => onShowTooltip(issue, event)}
-          // mousemove ごとに setTooltip すると、毎秒数十回チャート全体が
-          // 再レンダリングされる（行数ぶんの再計算と差分検出が走る）。
-          // 位置決めは onMouseEnter の 1 回で足りる。
-          onMouseLeave={onHideTooltip}
-          onFocus={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            onShowTooltip(issue, { clientX: rect.left, clientY: rect.bottom })
-          }}
-          onBlur={onHideTooltip}
-        />
-        {/*
-         * 件名はバーの中ではなく、バーと同じ左端から始まる独立した層に描く。
-         * バーの幅で切らないので、バーが短くても件名は右へ突き抜けて全文が読める。
-         * バーより後に置いて、重なる部分では件名が上に来るようにする。
-         *
-         * 行ヘッダーにも同じ件名があり、バーには課題キーと期間を含む `aria-label` が
-         * 付いている。読み上げが 3 度重なるため、支援技術からは隠す。
-         */}
-        <span
-          className={styles.barLabel}
-          data-testid="gantt-bar-label"
-          aria-hidden="true"
-          style={{ left: geometry.left }}
-        >
-          {issue.summary}
-        </span>
+        {bar ? (
+          <IssueBarCell
+            issue={issue}
+            bar={bar}
+            label={label}
+            background={background}
+            overdue={isOverdue(issue, today)}
+            scale={scale}
+            onShowTooltip={onShowTooltip}
+            onHideTooltip={onHideTooltip}
+          />
+        ) : null}
       </div>
     </div>
+  )
+}
+
+/** タイムライン上のバーと、そこから右へ突き抜ける件名。 */
+function IssueBarCell({
+  issue,
+  bar,
+  label,
+  background,
+  overdue,
+  scale,
+  onShowTooltip,
+  onHideTooltip
+}: Pick<RowProps, 'scale' | 'onShowTooltip' | 'onHideTooltip'> & {
+  issue: GanttIssue
+  bar: IssueBar
+  /** 課題キーと件名。読み上げ用の名前に使う。 */
+  label: string
+  background: string
+  overdue: boolean
+}) {
+  const geometry = barGeometry(bar, scale)
+  // ツールチップと同じ表記にする。
+  const period = formatPeriod(issue)
+
+  return (
+    <>
+      <a
+        className={styles.bar}
+        data-testid="gantt-bar"
+        data-kind={bar.kind}
+        data-overdue={overdue}
+        data-closed={issue.isClosed}
+        data-clip-start={geometry.clippedStart}
+        data-clip-end={geometry.clippedEnd}
+        style={{
+          left: geometry.left,
+          width: geometry.width,
+          backgroundColor: background
+        }}
+        href={issue.url}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={`${label}（${period}、${issue.statusName}）`}
+        onMouseEnter={(event) => onShowTooltip(issue, event)}
+        // mousemove ごとに setTooltip すると、毎秒数十回チャート全体が
+        // 再レンダリングされる（行数ぶんの再計算と差分検出が走る）。
+        // 位置決めは onMouseEnter の 1 回で足りる。
+        onMouseLeave={onHideTooltip}
+        onFocus={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          onShowTooltip(issue, { clientX: rect.left, clientY: rect.bottom })
+        }}
+        onBlur={onHideTooltip}
+      />
+      {/*
+       * 件名はバーの中ではなく、バーと同じ左端から始まる独立した層に描く。
+       * バーの幅で切らないので、バーが短くても件名は右へ突き抜けて全文が読める。
+       * バーより後に置いて、重なる部分では件名が上に来るようにする。
+       *
+       * 行ヘッダーにも同じ件名があり、バーには課題キーと期間を含む `aria-label` が
+       * 付いている。読み上げが 3 度重なるため、支援技術からは隠す。
+       */}
+      <span
+        className={styles.barLabel}
+        data-testid="gantt-bar-label"
+        aria-hidden="true"
+        style={{ left: geometry.left }}
+      >
+        {issue.summary}
+      </span>
+    </>
   )
 }
 

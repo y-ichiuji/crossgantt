@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import type { BacklogStatus } from './api-types'
-import { groupStatuses, resolveStatusIds } from './masters'
+import type { BacklogStatus, BacklogVersion } from './api-types'
+import { groupStatuses, milestonesDueWithin, resolveStatusIds } from './masters'
 
 function status(id: number, projectId: number, name: string, displayOrder: number): BacklogStatus {
   return { id, projectId, name, color: '#ed8077', displayOrder }
@@ -35,6 +35,35 @@ describe('groupStatuses', () => {
   it('表示順は displayOrder の最小値に従う', () => {
     const groups = groupStatuses([status(9, 200, 'B', 500), status(1, 100, 'A', 3000), status(1, 300, 'A', 100)])
     expect(groups.map((group) => group.name)).toEqual(['A', 'B'])
+  })
+})
+
+describe('milestonesDueWithin', () => {
+  const version = (id: number, releaseDueDate: string | null): BacklogVersion => ({
+    id,
+    projectId: 100,
+    name: `v${id}`,
+    startDate: null,
+    releaseDueDate,
+    archived: false
+  })
+
+  it('期限日が表示期間内（両端を含む）のものだけを ID 順で返す', () => {
+    // 期限日は UTC の 15:00 で届き、日本時間では翌日になる。順に 9/30（期間の終わり）、
+    // 9/1（期間の始まり）、8/31（期間の前）、10/1（期間の後）、期限なし。
+    const versions = [
+      version(3, '2026-09-29T15:00:00Z'),
+      version(1, '2026-08-31T15:00:00Z'),
+      version(2, '2026-08-30T15:00:00Z'),
+      version(4, '2026-09-30T15:00:00Z'),
+      version(5, null)
+    ]
+    expect(milestonesDueWithin(versions, '2026-09-01', '2026-09-30')).toEqual([1, 3])
+  })
+
+  it('同じ ID が重なっても 1 つにまとめる', () => {
+    const due = '2026-09-09T15:00:00Z'
+    expect(milestonesDueWithin([version(1, due), version(1, due)], '2026-09-01', '2026-09-30')).toEqual([1])
   })
 })
 
