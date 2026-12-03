@@ -1,4 +1,4 @@
-import { formatShort } from '../../shared/date'
+import { formatPeriod } from '../../shared/gantt'
 import type { GanttIssue } from '../../shared/types'
 
 import styles from './IssueTooltip.module.css'
@@ -35,14 +35,7 @@ export function IssueTooltip({ state }: { state: TooltipState }) {
   // スクロールしないため、下端より下に出したツールチップは読む手段が無い。
   const top = Math.min(state.y + MARGIN, Math.max(MARGIN, viewportHeight - ESTIMATED_HEIGHT - MARGIN))
 
-  const period =
-    issue.startDate && issue.dueDate
-      ? `${formatShort(issue.startDate)} 〜 ${formatShort(issue.dueDate)}`
-      : issue.dueDate
-        ? `期限 ${formatShort(issue.dueDate)}`
-        : issue.startDate
-          ? `${formatShort(issue.startDate)} 〜 (期限未設定)`
-          : '日付未設定'
+  const period = formatPeriod(issue)
 
   return (
     <div className={styles.tooltip} style={{ left, top, width: WIDTH }} role="tooltip">

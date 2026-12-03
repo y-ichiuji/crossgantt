@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   barGeometry,
+  buildChildIndex,
   buildScale,
   filterByRange,
+  formatPeriod,
   groupIssues,
   hasNoDate,
   holidayBands,
@@ -45,6 +47,7 @@ function makeIssue(overrides: Partial<GanttIssue> = {}): GanttIssue {
     actualHours: null,
     parentIssueId: null,
     milestoneNames: [],
+    milestoneDueDate: null,
     categoryNames: [],
     ...overrides
   }
@@ -78,6 +81,16 @@ describe('resolveBar', () => {
   it('日付が無ければ null', () => {
     expect(resolveBar(makeIssue({ startDate: null, dueDate: null }), TODAY)).toBeNull()
   })
+
+  it('日付が無くマイルストーンに期限があれば、その日のマーカーになる', () => {
+    const bar = resolveBar(makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' }), TODAY)
+    expect(bar).toEqual({ kind: 'milestone-marker', start: '2026-09-30', end: '2026-09-30' })
+  })
+
+  it('課題自身に日付があればマイルストーンの期限日は使わない', () => {
+    expect(resolveBar(makeIssue({ startDate: null, milestoneDueDate: '2026-09-30' }), TODAY)?.kind).toBe('due-marker')
+    expect(resolveBar(makeIssue({ dueDate: null, milestoneDueDate: '2026-09-30' }), TODAY)?.kind).toBe('open-ended')
+  })
 })
 
 describe('isOverdue', () => {
@@ -96,12 +109,26 @@ describe('isOverdue', () => {
   it('期限日が無ければ false', () => {
     expect(isOverdue(makeIssue({ dueDate: null }), TODAY)).toBe(false)
   })
+
+  it('日付が無い課題はマイルストーンの期限日で判定する', () => {
+    const issue = makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-09' })
+    expect(isOverdue(issue, TODAY)).toBe(true)
+    expect(isOverdue({ ...issue, isClosed: true }, TODAY)).toBe(false)
+  })
+
+  it('開始日だけの課題はマイルストーンの期限日では判定しない', () => {
+    expect(isOverdue(makeIssue({ dueDate: null, milestoneDueDate: '2026-09-09' }), TODAY)).toBe(false)
+  })
 })
 
 describe('hasNoDate', () => {
   it('両方 null のときだけ true', () => {
     expect(hasNoDate(makeIssue({ startDate: null, dueDate: null }))).toBe(true)
     expect(hasNoDate(makeIssue({ startDate: null }))).toBe(false)
+  })
+
+  it('課題自身の日付だけを見る（マイルストーンの期限日は問わない）', () => {
+    expect(hasNoDate(makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' }))).toBe(true)
   })
 })
 
@@ -121,6 +148,58 @@ describe('filterByRange', () => {
   it('期間をまたぐ長期課題も含む', () => {
     const result = filterByRange(issues, '2026-06-01', '2026-06-30', TODAY)
     expect(result.map((issue) => issue.id)).toEqual([2])
+  })
+
+  it('マイルストーンの期限日が期間内なら日付の無い課題も残す', () => {
+    const milestone = [
+      makeIssue({ id: 5, startDate: null, dueDate: null, milestoneDueDate: '2026-09-20' }),
+      makeIssue({ id: 6, startDate: null, dueDate: null, milestoneDueDate: '2026-10-20' })
+    ]
+    const result = filterByRange(milestone, '2026-09-01', '2026-09-30', TODAY)
+    expect(result.map((issue) => issue.id)).toEqual([5])
+  })
+})
+
+describe('formatPeriod', () => {
+  it('日付の組み合わせごとに期間を表す', () => {
+    expect(formatPeriod(makeIssue())).toBe('9/1 〜 9/15')
+    expect(formatPeriod(makeIssue({ startDate: null }))).toBe('期限 9/15')
+    expect(formatPeriod(makeIssue({ dueDate: null }))).toBe('9/1 〜 (期限未設定)')
+    expect(formatPeriod(makeIssue({ startDate: null, dueDate: null }))).toBe('日付未設定')
+  })
+
+  it('開始日と期限日が逆転していればバーと同じく順序を正す', () => {
+    expect(formatPeriod(makeIssue({ startDate: '2026-09-20', dueDate: '2026-09-05' }))).toBe('9/5 〜 9/20')
+  })
+
+  it('日付の無い課題はマイルストーンの期限日を出し、開始日だけの課題には使わない', () => {
+    const milestoneDueDate = '2026-09-30'
+    expect(formatPeriod(makeIssue({ startDate: null, dueDate: null, milestoneDueDate }))).toBe(
+      'マイルストーン期限 9/30'
+    )
+    expect(formatPeriod(makeIssue({ dueDate: null, milestoneDueDate }))).toBe('9/1 〜 (期限未設定)')
+  })
+})
+
+describe('buildChildIndex', () => {
+  it('親課題 ID ごとに子課題を並び順で集める', () => {
+    const index = buildChildIndex([
+      makeIssue({ id: 1 }),
+      makeIssue({ id: 2, parentIssueId: 1, startDate: '2026-09-10' }),
+      makeIssue({ id: 3, parentIssueId: 1, startDate: '2026-09-05' }),
+      makeIssue({ id: 4, parentIssueId: 3 })
+    ])
+    expect(index.get(1)?.map((issue) => issue.id)).toEqual([3, 2])
+    expect(index.get(3)?.map((issue) => issue.id)).toEqual([4])
+    expect(index.has(2)).toBe(false)
+  })
+
+  it('親が取得結果に無くても子課題は親 ID で引ける', () => {
+    expect(buildChildIndex([makeIssue({ id: 2, parentIssueId: 99 })]).get(99)?.length).toBe(1)
+  })
+
+  it('自分自身を親に指す壊れたデータは結ばない', () => {
+    expect(buildChildIndex([makeIssue({ id: 1, parentIssueId: 1 })]).size).toBe(0)
   })
 })
 
@@ -145,6 +224,18 @@ describe('groupIssues', () => {
   it('プロジェクト別ではプロジェクト名を使う', () => {
     const groups = groupIssues(issues, ['project'], TODAY, { 100: 'プロジェクトA', 200: 'プロジェクトB' })
     expect(groups.map((group) => group.label)).toEqual(['プロジェクトA', 'プロジェクトB'])
+  })
+
+  it('マイルストーンの期限日で描く課題は、その日を期限日として並べる', () => {
+    const groups = groupIssues(
+      [
+        makeIssue({ id: 1, issueKey: 'PJA-1', startDate: null, dueDate: '2026-09-25' }),
+        makeIssue({ id: 2, issueKey: 'PJA-2', startDate: null, dueDate: null, milestoneDueDate: '2026-09-12' })
+      ],
+      ['project'],
+      TODAY
+    )
+    expect(groups[0].issues.map((issue) => issue.id)).toEqual([2, 1])
   })
 
   it('プロジェクト名が無ければプロジェクトキーで代替する', () => {

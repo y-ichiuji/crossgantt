@@ -76,7 +76,7 @@ describe('バーの描画', () => {
 
   it('バーに期間とステータスを含む aria-label を付ける', () => {
     setup([makeIssue()])
-    expect(screen.getByLabelText('PJA-1 ログイン画面の改修（9/1〜9/15、未対応）')).toBeDefined()
+    expect(screen.getByLabelText('PJA-1 ログイン画面の改修（9/1 〜 9/15、未対応）')).toBeDefined()
   })
 
   it('バーの色はステータスの色にする', () => {
@@ -114,6 +114,20 @@ describe('バーの描画', () => {
   it('両方の日付がある課題は通常のバーとして描く', () => {
     setup([makeIssue()])
     expect(document.querySelector('[data-testid="gantt-bar"]')?.getAttribute('data-kind')).toBe('range')
+  })
+
+  it('日付の無い課題はマイルストーンの期限日のマーカーとして描き、日付未設定には数えない', () => {
+    setup([makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-20' })], { includeNoDate: true })
+    const bar = document.querySelector('[data-testid="gantt-bar"]')
+    expect(bar?.getAttribute('data-kind')).toBe('milestone-marker')
+    expect(bar?.getAttribute('aria-label')).toContain('マイルストーン期限 9/20')
+    expect(screen.queryByRole('button', { name: /日付未設定の課題/u })).toBeNull()
+  })
+
+  it('マイルストーンの期限日が表示期間の外なら、日付未設定の一覧へ回す', () => {
+    setup([makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2027-03-31' })], { includeNoDate: true })
+    expect(document.querySelector('[data-testid="gantt-bar"]')).toBeNull()
+    expect(screen.getByRole('button', { name: /日付未設定の課題 1件/u })).toBeDefined()
   })
 
   it('表示期間からはみ出す課題は端を切り詰める', () => {
@@ -395,14 +409,14 @@ describe('読み込み中', () => {
 describe('ツールチップ', () => {
   it('バーにホバーすると詳細が出る', async () => {
     const { user } = setup([makeIssue()])
-    await user.hover(screen.getByLabelText('PJA-1 ログイン画面の改修（9/1〜9/15、未対応）'))
+    await user.hover(screen.getByLabelText('PJA-1 ログイン画面の改修（9/1 〜 9/15、未対応）'))
     expect(screen.getByRole('tooltip')).toBeDefined()
     expect(within(screen.getByRole('tooltip')).getByText('9/1 〜 9/15')).toBeDefined()
   })
 
   it('離れると消える', async () => {
     const { user } = setup([makeIssue()])
-    const bar = screen.getByLabelText('PJA-1 ログイン画面の改修（9/1〜9/15、未対応）')
+    const bar = screen.getByLabelText('PJA-1 ログイン画面の改修（9/1 〜 9/15、未対応）')
     await user.hover(bar)
     await user.unhover(bar)
     expect(screen.queryByRole('tooltip')).toBeNull()
@@ -433,5 +447,70 @@ describe('日付未設定セクション', () => {
     await user.click(screen.getByRole('button', { name: /日付未設定の課題 1件/u }))
     expect(screen.getByRole('link', { name: /PJA-1/u })).toBeDefined()
     expect(screen.getByText(/PJA プロジェクトA \/ 山田太郎 \/ 未対応/u)).toBeDefined()
+  })
+})
+
+describe('子課題の開閉', () => {
+  const PARENT = makeIssue({ id: 1, issueKey: 'PJA-1', summary: '親課題' })
+  const CHILD = makeIssue({ id: 2, issueKey: 'PJA-2', summary: '子課題', parentIssueId: 1 })
+  const GRANDCHILD = makeIssue({ id: 3, issueKey: 'PJA-3', summary: '孫課題', parentIssueId: 2 })
+
+  /** その課題の行の数。子課題は通常の一覧と親の直下の両方に出る。 */
+  function rowCount(issue: GanttIssue): number {
+    return document.querySelectorAll(`a[title="${issue.issueKey} ${issue.summary}"]`).length
+  }
+
+  it('子課題のある課題にだけ開閉ボタンを出し、最初は閉じておく', () => {
+    setup([PARENT, CHILD])
+    const toggle = screen.getByRole('button', { name: 'PJA-1 の子課題 1件' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: /PJA-2 の子課題/u })).toBeNull()
+    expect(rowCount(CHILD)).toBe(1)
+  })
+
+  it('開くと親の直下に子課題を重ねて出し、孫課題も同じように開ける', async () => {
+    const { user } = setup([PARENT, CHILD, GRANDCHILD])
+
+    await user.click(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }))
+    expect(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }).getAttribute('aria-expanded')).toBe('true')
+    expect(rowCount(CHILD)).toBe(2)
+    expect(rowCount(GRANDCHILD)).toBe(1)
+
+    // 親の直下に出た子課題の行にも開閉ボタンが付く（通常の一覧の行と合わせて 2 つ）。
+    // 開閉状態は行ごとに持つので、片方を開いてももう片方は閉じたまま。
+    const childToggles = screen.getAllByRole('button', { name: 'PJA-2 の子課題 1件' })
+    expect(childToggles).toHaveLength(2)
+    await user.click(childToggles[0])
+    expect(rowCount(GRANDCHILD)).toBe(2)
+
+    await user.click(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }))
+    expect(rowCount(CHILD)).toBe(1)
+  })
+
+  it('日付の無い子課題はバーの無い行として出す', async () => {
+    const undatedChild = makeIssue({ ...CHILD, startDate: null, dueDate: null })
+    const { user } = setup([PARENT, undatedChild])
+    await user.click(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }))
+    expect(rowCount(undatedChild)).toBe(1)
+    expect(document.querySelectorAll('[data-testid="gantt-bar"]')).toHaveLength(1)
+  })
+
+  it('表示期間の外にある子課題はバーを描かず、印を付けた行として出す', async () => {
+    // 期間の端へ寄せて描くと、そこが期日であるかのように見えてしまう。
+    const outside = makeIssue({ ...CHILD, startDate: null, dueDate: null, milestoneDueDate: '2027-03-31' })
+    const { user } = setup([PARENT, outside], { includeNoDate: true })
+    await user.click(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }))
+    expect(document.querySelectorAll('[data-testid="gantt-bar"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-child="true"]')).toHaveLength(1)
+  })
+
+  it('親子が輪になった壊れたデータでも開き続けない', async () => {
+    const { user } = setup([makeIssue({ ...PARENT, parentIssueId: 2 }), CHILD])
+    // 通常の一覧の PJA-1 の行を開く。
+    const [toggle] = screen.getAllByRole('button', { name: 'PJA-1 の子課題 1件' })
+    await user.click(toggle)
+    // 開いた子課題 PJA-2 の行には、祖先の PJA-1 へ戻る開閉ボタンを出さない。
+    // 通常の一覧の PJA-2 の行のぶんだけが残る。
+    expect(screen.getAllByRole('button', { name: /PJA-2 の子課題/u })).toHaveLength(1)
   })
 })

@@ -89,6 +89,27 @@ describe('normalizeIssue', () => {
     })
   })
 
+  it('マイルストーンの期限日はいちばん早いものを残す', () => {
+    const version = { projectId: 100, startDate: null, archived: false }
+    const issue = normalizeIssue(
+      SPACE,
+      {},
+      makeRawIssue({
+        milestone: [
+          { ...version, id: 5, name: 'v1.1', releaseDueDate: '2026-10-30T15:00:00Z' },
+          { ...version, id: 6, name: 'v1.0', releaseDueDate: '2026-09-29T15:00:00Z' },
+          { ...version, id: 7, name: '未定', releaseDueDate: null }
+        ]
+      })
+    )
+    expect(issue.milestoneDueDate).toBe('2026-09-30')
+  })
+
+  it('期限のあるマイルストーンが無ければ期限日は null', () => {
+    expect(normalizeIssue(SPACE, {}, makeRawIssue()).milestoneDueDate).toBeNull()
+    expect(normalizeIssue(SPACE, {}, makeRawIssue({ milestone: null })).milestoneDueDate).toBeNull()
+  })
+
   it('プロジェクトキーが未知なら課題キーから導出する', () => {
     const issue = normalizeIssue(SPACE, {}, makeRawIssue({ issueKey: 'ABC-DEF-42' }))
     expect(issue.projectKey).toBe('ABC-DEF')
@@ -133,6 +154,7 @@ function params(overrides: Partial<FetchIssuesParams> = {}): FetchIssuesParams {
     to: '2026-09-30',
     keyword: '',
     includeNoDate: false,
+    milestoneIds: [],
     ...overrides
   }
 }
@@ -215,6 +237,59 @@ describe('fetchGanttIssues', () => {
     const result = fetchGanttIssues(client, {}, params({ includeNoDate: true }))
 
     expect(result.issues.map((issue) => issue.id).toSorted((a, b) => a - b)).toEqual([1, 99])
+  })
+
+  it('期限が期間内のマイルストーンで問い合わせ、課題自身に日付の無いものだけを採用する', () => {
+    const { stub, client } = createClient((url) => {
+      if (url.pathname.endsWith('/issues/count')) {
+        return { count: 1 }
+      }
+      if (url.searchParams.has('milestoneId[]')) {
+        // 自身の日付が期間外の課題も返るが、それは日付のクエリの側で判断する。
+        return [
+          makeRawIssue({ id: 50, issueKey: 'PJA-50', startDate: null, dueDate: null }),
+          makeRawIssue({ id: 51, issueKey: 'PJA-51', startDate: '2026-12-01T15:00:00Z', dueDate: null })
+        ]
+      }
+      return []
+    })
+
+    const result = fetchGanttIssues(client, {}, params({ milestoneIds: [5, 6] }))
+
+    expect(result.issues.map((issue) => issue.id)).toEqual([50])
+    const milestonePage = stub.requests
+      .map((request) => new URL(request.url))
+      .find((url) => url.pathname.endsWith('/issues') && url.searchParams.has('milestoneId[]'))
+    expect(milestonePage?.searchParams.getAll('milestoneId[]')).toEqual(['5', '6'])
+    // マイルストーンはプロジェクトに属するので、プロジェクトの条件は付けない。
+    expect(milestonePage?.searchParams.has('projectId[]')).toBe(false)
+    // 打ち切りに当たっても期限日の無い課題が走査範囲に入るよう、期限日では並べない。
+    expect(milestonePage?.searchParams.get('sort')).toBe('created')
+    expect(milestonePage?.searchParams.get('order')).toBe('desc')
+  })
+
+  it('マイルストーンが多い場合は URL に収まる組に分けて問い合わせる', () => {
+    const { stub, client } = createClient((url) => (url.pathname.endsWith('/issues/count') ? { count: 0 } : []))
+    const milestoneIds = Array.from({ length: 300 }, (_value, index) => 100_000 + index)
+
+    fetchGanttIssues(client, {}, params({ milestoneIds }))
+
+    const milestoneCounts = stub.requests.filter((request) => new URL(request.url).searchParams.has('milestoneId[]'))
+    expect(milestoneCounts.length).toBeGreaterThan(1)
+    for (const request of stub.requests) {
+      expect(request.url.length).toBeLessThanOrEqual(MAX_URL_LENGTH)
+    }
+  })
+
+  it('マイルストーンのクエリを取り切れなければ truncated を立てる', () => {
+    const { client } = createClient((url) =>
+      url.pathname.endsWith('/issues/count') ? { count: url.searchParams.has('milestoneId[]') ? 100_000 : 0 } : []
+    )
+
+    const result = fetchGanttIssues(client, {}, params({ milestoneIds: [5] }))
+
+    expect(result.truncated).toBe(true)
+    expect(result.noDateTruncated).toBe(false)
   })
 
   it('日付未設定のクエリは新しい順に、専用の上限までしか走査しない', () => {

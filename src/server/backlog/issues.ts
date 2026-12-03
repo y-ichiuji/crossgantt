@@ -12,7 +12,7 @@ import type { GanttIssue } from '../../shared/types'
 import { badRequest } from '../failure'
 import { buildUrl } from '../fetcher'
 import type { QueryParams } from '../fetcher'
-import type { BacklogCountResponse, BacklogIssue } from './api-types'
+import type { BacklogCountResponse, BacklogIssue, BacklogVersion } from './api-types'
 import { BacklogApiError } from './client'
 import type { BacklogClient, BacklogRequest } from './client'
 
@@ -53,6 +53,13 @@ export type FetchIssuesParams = {
   keyword: string
   /** 日付が未設定の課題も取得するかどうか。 */
   includeNoDate: boolean
+  /**
+   * 期限日が表示期間内にあるマイルストーンの ID。
+   *
+   * 課題自身に日付が無くても、これらのマイルストーンが付いていれば
+   * マイルストーンの期限日で表示するため取得する。
+   */
+  milestoneIds: number[]
 }
 
 export type FetchIssuesResult = {
@@ -63,11 +70,18 @@ export type FetchIssuesResult = {
   noDateTruncated: boolean
 }
 
+/**
+ * 検索条件の種類。
+ * - `dated`: 課題自身の日付が表示期間に重なるものを探す
+ * - `milestone`: 期限日が表示期間内のマイルストーンで探す。課題自身の日付が無いものだけを採用する
+ * - `noDate`: 日付条件なしで走査する。日付が未設定の課題だけを採用する
+ */
+type QueryKind = 'dated' | 'milestone' | 'noDate'
+
 /** 1 種類の検索条件。 */
 type IssueQuery = {
   params: QueryParams
-  /** 日付条件なしのクエリ。日付が未設定の課題だけを採用する。 */
-  noDateOnly: boolean
+  kind: QueryKind
 }
 
 /** どのクエリの何ページ目かを覚えたページ取得要求。 */
@@ -137,7 +151,7 @@ function fitsUrl(space: string, base: QueryParams, dateQueries: QueryParams[], p
 }
 
 /**
- * URL が上限に収まるよう、プロジェクト ID をいくつかの組に分ける。
+ * URL が上限に収まるよう、ID をいくつかの組に分ける。
  *
  * 分けた組ごとに同じ条件で問い合わせ、結果は課題 ID でマージする。
  *
@@ -145,17 +159,17 @@ function fitsUrl(space: string, base: QueryParams, dateQueries: QueryParams[], p
  * 場合にできることが無いからである。代わりに `relaxFilters` がいちばん長い
  * プロジェクト ID を基準に条件を緩め、単独なら必ず収まる状態にしてから呼ぶ。
  */
-function splitProjectIds(space: string, base: QueryParams, dateQueries: QueryParams[], projectIds: number[]) {
+function splitIds(ids: number[], fits: (group: number[]) => boolean): number[][] {
   const groups: number[][] = []
   let current: number[] = []
 
-  for (const projectId of projectIds) {
-    if (current.length > 0 && !fitsUrl(space, base, dateQueries, [...current, projectId])) {
+  for (const id of ids) {
+    if (current.length > 0 && !fits([...current, id])) {
       groups.push(current)
-      current = [projectId]
+      current = [id]
       continue
     }
-    current.push(projectId)
+    current.push(id)
   }
 
   if (current.length > 0) {
@@ -231,10 +245,11 @@ function planQueries(space: string, params: FetchIssuesParams): QueryPlan {
   const base = baseParams(params, assigneeIds, statusIds)
   const queries: IssueQuery[] = []
 
-  for (const projectIds of splitProjectIds(space, base, dateQueries, params.projectIds)) {
+  const projectGroups = splitIds(params.projectIds, (projectIds) => fitsUrl(space, base, dateQueries, projectIds))
+  for (const projectIds of projectGroups) {
     const withProjects = { ...base, 'projectId[]': projectIds }
     for (const dateQuery of dateQueries) {
-      queries.push({ params: { ...withProjects, ...dateQuery }, noDateOnly: false })
+      queries.push({ params: { ...withProjects, ...dateQuery }, kind: 'dated' })
     }
     if (params.includeNoDate) {
       // 日付が null の課題を絞り込む条件は API に存在しないため、
@@ -246,9 +261,24 @@ function planQueries(space: string, params: FetchIssuesParams): QueryPlan {
       // 予定を入れていない課題」なので、新しいものから見るほうが当たる。
       queries.push({
         params: { ...withProjects, sort: 'created', order: 'desc' },
-        noDateOnly: true
+        kind: 'noDate'
       })
     }
+  }
+
+  // マイルストーンはプロジェクトに属するため、プロジェクトの条件は付けない。
+  // ID はプロジェクト ID と同じ桁の正の整数で、`relaxFilters` が 1 件なら
+  // 収まるところまで条件を緩めてあるため、同じ分け方で上限に収まる。
+  const fitsMilestones = (milestoneIds: number[]) =>
+    queryUrlLength(space, { ...base, 'milestoneId[]': milestoneIds }) <= MAX_URL_LENGTH
+  for (const milestoneIds of splitIds(params.milestoneIds, fitsMilestones)) {
+    // 欲しいのは期限日の無い課題だけなので、日付未設定のクエリと同じく期限日では並べない。
+    // 期限日で並べると、打ち切りに当たったとき、期限日の無い課題がどちらの端に寄るかが
+    // API 任せになり、捨てるだけの日付ありの課題でページを使い切ることがある。
+    queries.push({
+      params: { ...base, 'milestoneId[]': milestoneIds, sort: 'created', order: 'desc' },
+      kind: 'milestone'
+    })
   }
 
   return { queries, ...local }
@@ -270,7 +300,7 @@ function planPages(queries: IssueQuery[], counts: BacklogCountResponse[]): PageP
       continue
     }
 
-    const { noDateOnly } = queries[queryIndex]
+    const noDateOnly = queries[queryIndex].kind === 'noDate'
     const neededPages = Math.ceil(count / PAGE_SIZE)
     const limit = noDateOnly ? MAX_PAGES_FOR_NO_DATE : MAX_PAGES_PER_QUERY
     const pages = Math.min(neededPages, limit)
@@ -297,6 +327,23 @@ function planPages(queries: IssueQuery[], counts: BacklogCountResponse[]): PageP
   return plan
 }
 
+/**
+ * マイルストーンの期限日のうち、いちばん早いもの。どれにも期限が無ければ null。
+ *
+ * 課題には複数のマイルストーンを付けられる。最初に来る期限を守れなければ
+ * その時点で遅れているため、早いほうを採る。
+ */
+function earliestReleaseDueDate(versions: BacklogVersion[]): string | null {
+  let earliest: string | null = null
+  for (const version of versions) {
+    const due = parseBacklogDate(version.releaseDueDate)
+    if (due && (earliest === null || due < earliest)) {
+      earliest = due
+    }
+  }
+  return earliest
+}
+
 /** Backlog の課題を描画用の形へ正規化する。 */
 export function normalizeIssue(space: string, projectKeys: Record<number, string>, issue: BacklogIssue): GanttIssue {
   const projectKey = projectKeys[issue.projectId] ?? issue.issueKey.replace(/-\d+$/u, '')
@@ -319,6 +366,7 @@ export function normalizeIssue(space: string, projectKeys: Record<number, string
     actualHours: issue.actualHours ?? null,
     parentIssueId: issue.parentIssueId ?? null,
     milestoneNames: (issue.milestone ?? []).map((version) => version.name),
+    milestoneDueDate: earliestReleaseDueDate(issue.milestone ?? []),
     categoryNames: (issue.category ?? []).map((category) => category.name)
   }
 }
@@ -335,9 +383,11 @@ type LocalFilters = {
  * 正規化の前に判定することで、対象外の課題に対する日付パースと
  * オブジェクト生成を丸ごと省ける。
  */
-function keepsIssue(raw: BacklogIssue, noDateOnly: boolean, local: LocalFilters): boolean {
+function keepsIssue(raw: BacklogIssue, kind: QueryKind, local: LocalFilters): boolean {
   // 日付条件なしのクエリは全課題を返してしまうため、日付未設定のものだけを採用する。
-  if (noDateOnly && (raw.startDate || raw.dueDate)) {
+  // マイルストーンのクエリも同じ。課題自身に日付があれば、その日付で表示期間に
+  // 重なるかが決まり、重なるものは日付のクエリが拾っている。
+  if (kind !== 'dated' && (raw.startDate || raw.dueDate)) {
     return false
   }
   if (local.assignees && !local.assignees.has(raw.assignee?.id ?? -1)) {
@@ -376,9 +426,9 @@ export function fetchGanttIssues(
 
   const byId = new Map<number, GanttIssue>()
   for (const [pageIndex, issues] of pages.entries()) {
-    const { noDateOnly } = queries[plan.owners[pageIndex]]
+    const { kind } = queries[plan.owners[pageIndex]]
     for (const raw of issues) {
-      if (!byId.has(raw.id) && keepsIssue(raw, noDateOnly, local)) {
+      if (!byId.has(raw.id) && keepsIssue(raw, kind, local)) {
         byId.set(raw.id, normalizeIssue(client.space, projectKeys, raw))
       }
     }

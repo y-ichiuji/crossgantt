@@ -289,6 +289,59 @@ describe('issues', () => {
     expect(stub.requests).toHaveLength(count)
   })
 
+  it('期限が表示期間内のマイルストーンでも課題を問い合わせる', () => {
+    const version = { projectId: 100, startDate: null, archived: false }
+    const { stub, context } = loggedIn((request) =>
+      new URL(request.url).pathname.endsWith('/projects/100/versions')
+        ? jsonResponse([
+            { ...version, id: 5, name: 'v1.0', releaseDueDate: '2026-09-19T15:00:00Z' },
+            { ...version, id: 6, name: 'v2.0', releaseDueDate: '2026-12-19T15:00:00Z' },
+            { ...version, id: 7, name: '未定', releaseDueDate: null }
+          ])
+        : backlogResponse(request.url)
+    )
+
+    expect(handleApiCall(context, 'issues', { ...RANGE, projectIds: '100', closed: '1' })).toMatchObject({ ok: true })
+    const milestoneQueries = stub.requests
+      .map((request) => new URL(request.url))
+      .filter((url) => url.searchParams.has('milestoneId[]'))
+    expect(milestoneQueries.map((url) => url.searchParams.getAll('milestoneId[]'))).toEqual([['5']])
+  })
+
+  it('マイルストーン一覧はプロジェクト単位でキャッシュし、表示期間を変えても取り直さない', () => {
+    const { stub, context } = loggedIn((request) => backlogResponse(request.url))
+    const versionsRequests = () =>
+      stub.requests.filter((request) => new URL(request.url).pathname.endsWith('/versions')).length
+
+    handleApiCall(context, 'issues', { ...RANGE, projectIds: '100', closed: '1' })
+    handleApiCall(context, 'issues', { from: '2026-10-01', to: '2026-10-31', projectIds: '100', closed: '1' })
+
+    expect(versionsRequests()).toBe(1)
+  })
+
+  it('参照できないプロジェクトのマイルストーンは諦めて課題を返す', () => {
+    const { stub, context } = loggedIn((request) =>
+      new URL(request.url).pathname.endsWith('/versions') ? textResponse(404, 'missing') : backlogResponse(request.url)
+    )
+
+    expect(handleApiCall(context, 'issues', { ...RANGE, projectIds: '100', closed: '1' })).toMatchObject({ ok: true })
+    expect(stub.requests.some((request) => new URL(request.url).searchParams.has('milestoneId[]'))).toBe(false)
+  })
+
+  it('マイルストーンの取得が一時的に失敗したら、欠けた結果をキャッシュせず失敗を返す', () => {
+    let failing = true
+    const { context } = loggedIn((request) =>
+      failing && new URL(request.url).pathname.endsWith('/versions')
+        ? textResponse(500, 'failed')
+        : backlogResponse(request.url)
+    )
+    const params = { ...RANGE, projectIds: '100', closed: '1' }
+
+    expect(handleApiCall(context, 'issues', params)).toMatchObject({ ok: false, status: 503 })
+    failing = false
+    expect(handleApiCall(context, 'issues', params)).toMatchObject({ ok: true })
+  })
+
   it('Backlog のエラーはその状態コードで返す', () => {
     const { context } = loggedIn((request) =>
       new URL(request.url).pathname.endsWith('/projects') ? jsonResponse([PROJECT]) : textResponse(403, 'forbidden')

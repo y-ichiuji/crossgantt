@@ -2,8 +2,9 @@
  * プロジェクト・担当者・ステータスといったマスタ情報の取得。
  */
 
+import { parseBacklogDate } from '../../shared/date'
 import type { MemberSummary, ProjectSummary, StatusGroup, Viewer } from '../../shared/types'
-import type { BacklogProject, BacklogStatus, BacklogUser } from './api-types'
+import type { BacklogProject, BacklogStatus, BacklogUser, BacklogVersion } from './api-types'
 import type { BacklogApiError, BacklogClient } from './client'
 import { isClosedStatus } from './issues'
 
@@ -75,6 +76,33 @@ export function fetchProjectStatuses(
   return client.getManySettled<BacklogStatus[]>(
     projectIds.map((projectId) => ({ path: `/projects/${projectId}/statuses` }))
   )
+}
+
+/**
+ * プロジェクトごとのマイルストーン（バージョン）。
+ *
+ * 返り値はプロジェクト ID の並びと対応する。`fetchProjectStatuses` と同じく、
+ * プロジェクト単位でキャッシュできるよう統合はせず、失敗は `BacklogApiError` のまま返す。
+ */
+export function fetchProjectVersions(
+  client: BacklogClient,
+  projectIds: number[]
+): (BacklogVersion[] | BacklogApiError)[] {
+  return client.getManySettled<BacklogVersion[]>(
+    projectIds.map((projectId) => ({ path: `/projects/${projectId}/versions` }))
+  )
+}
+
+/** 期限日が表示期間内（両端を含む）にあるマイルストーンの ID。 */
+export function milestonesDueWithin(versions: BacklogVersion[], from: string, to: string): number[] {
+  const ids = new Set<number>()
+  for (const version of versions) {
+    const due = parseBacklogDate(version.releaseDueDate)
+    if (due && due >= from && due <= to) {
+      ids.add(version.id)
+    }
+  }
+  return [...ids].toSorted((a, b) => a - b)
 }
 
 /**
