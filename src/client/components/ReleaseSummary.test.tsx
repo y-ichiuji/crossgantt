@@ -1,5 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { makeIssue, TODAY } from '../../shared/test-fixtures'
@@ -8,6 +9,9 @@ import { ReleaseSummary } from './ReleaseSummary'
 
 const SEP16 = '2026-09-16'
 const SEP30 = '2026-09-30'
+/** どちらも TODAY より前。前者は完了済みだけ、後者は未完了が残る。 */
+const SEP_PAST = '2026-09-01'
+const SEP_LATE = '2026-09-02'
 
 /** 9/16 リリースに山田さん 3 件（うち完了 1・レビュー待ち 1）、佐藤さん 1 件。9/30 リリースに佐藤さん 1 件。 */
 const ISSUES: GanttIssue[] = [
@@ -18,10 +22,18 @@ const ISSUES: GanttIssue[] = [
   makeIssue({ id: 5, releaseDates: [SEP30], assigneeId: 20, assigneeName: '佐藤花子' })
 ]
 
-function setup(props: Partial<React.ComponentProps<typeof ReleaseSummary>> = {}) {
+type SummaryProps = React.ComponentProps<typeof ReleaseSummary>
+
+/** 選んだリリースは呼び出し側が持つため、App と同じように state で持たせる。 */
+function Harness(props: Omit<SummaryProps, 'focusedRelease' | 'onFocusRelease'>) {
+  const [focused, setFocused] = useState<string | null>(null)
+  return <ReleaseSummary {...props} focusedRelease={focused} onFocusRelease={setFocused} />
+}
+
+function setup(props: Partial<SummaryProps> = {}) {
   const onSelectAssignee = vi.fn()
   render(
-    <ReleaseSummary
+    <Harness
       issues={ISSUES}
       releaseDates={[SEP16, SEP30]}
       noSelection={false}
@@ -29,8 +41,8 @@ function setup(props: Partial<React.ComponentProps<typeof ReleaseSummary>> = {})
       today={TODAY}
       releaseMilestones={{ [SEP16]: 'PJA v1.0' }}
       onSelectAssignee={onSelectAssignee}
-      assigneeFilterNames={[]}
-      onClearAssignees={() => undefined}
+      filterNotes={[]}
+      onClearFilters={() => undefined}
       {...props}
     />
   )
@@ -84,17 +96,30 @@ describe('ReleaseSummary', () => {
     expect(screen.getByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
   })
 
-  it('担当者で絞り込んでいれば、そのことと解除の手段を出す', async () => {
-    const onClearAssignees = vi.fn()
-    const { user } = setup({ assigneeFilterNames: ['山田太郎'], onClearAssignees })
-    expect(screen.getByText(/担当者で絞り込み中/u)).toBeDefined()
+  it('絞り込んでいれば、その条件と解除の手段を出す', async () => {
+    const onClearFilters = vi.fn()
+    const { user } = setup({ filterNotes: ['担当者 山田太郎', 'ステータス 処理中'], onClearFilters })
+    expect(screen.getByText('担当者 山田太郎 / ステータス 処理中')).toBeDefined()
+    expect(screen.getByText(/チーム全体の数字ではありません/u)).toBeDefined()
     await user.click(screen.getByRole('button', { name: '解除' }))
-    expect(onClearAssignees).toHaveBeenCalled()
+    expect(onClearFilters).toHaveBeenCalled()
   })
 
-  it('担当者で絞り込んでいなければ注意書きを出さない', () => {
+  it('絞り込んでいなければ注意書きを出さない', () => {
     setup()
-    expect(screen.queryByText(/担当者で絞り込み中/u)).toBeNull()
+    expect(screen.queryByText(/絞り込み中/u)).toBeNull()
+  })
+
+  it('期限を過ぎたリリースは、残りがあるときだけ超過として目立たせる', () => {
+    const done = makeIssue({ id: 6, releaseDates: [SEP_PAST], isClosed: true, statusName: '完了' })
+    const open = makeIssue({ id: 7, releaseDates: [SEP_LATE] })
+    setup({ issues: [done, open], releaseDates: [SEP_PAST, SEP_LATE] })
+    const daysOf = (name: RegExp) =>
+      within(screen.getByRole('button', { name }))
+        .getByText(/日超過/u)
+        .getAttribute('data-past')
+    expect(daysOf(/9\/1（火）/u)).toBe('false')
+    expect(daysOf(/9\/2（水）/u)).toBe('true')
   })
 
   it('リリースの一覧を取得している間は「無い」と言わない', () => {

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 // 型としてだけ参照する（段数の照合に使う）ので、実行時の import は増やさない。
 import type { MAX_GROUP_DEPTH } from '../../shared/filter'
 import { projectColor } from '../../shared/gantt'
-import { formatReleaseDate, NEXT_RELEASE, parseReleaseTokens, resolveReleaseDates } from '../../shared/release'
+import { formatReleaseDate, NEXT_RELEASE, nextReleaseDates, parseReleaseTokens } from '../../shared/release'
 import type {
   GroupBy,
   MemberSummary,
@@ -54,13 +54,27 @@ const VIEW_LABELS: Record<ViewMode, string> = {
  * ときも、外せるように選択肢へ残す。
  */
 function releaseOptions(releases: ReleaseSummary[], selected: string[], today: string): MultiSelectOption[] {
-  const dates = releases.map((release) => release.dueDate)
-  const next = resolveReleaseDates([NEXT_RELEASE], dates, today)[0]
-  const extra = selected.filter((value) => value !== NEXT_RELEASE && !dates.includes(value))
-  return [
-    { value: NEXT_RELEASE, label: next ? `次回（${formatReleaseDate(next)}）` : '次回（予定なし）' },
-    ...[...dates, ...extra].toSorted().map((date) => ({ value: date, label: formatReleaseDate(date) }))
-  ]
+  const dates = new Set(releases.map((release) => release.dueDate))
+  const extra = selected.filter((value) => value !== NEXT_RELEASE && !dates.has(value))
+  const dated = [
+    ...releases.map((release) => ({
+      value: release.dueDate,
+      // 期限を過ぎても終わっていないことを、日付で選ぶときにも分かるようにする。
+      label: release.unfinished
+        ? `${formatReleaseDate(release.dueDate)} 未完了あり`
+        : formatReleaseDate(release.dueDate)
+    })),
+    ...extra.map((date) => ({ value: date, label: formatReleaseDate(date) }))
+  ].toSorted((a, b) => a.value.localeCompare(b.value))
+  return [{ value: NEXT_RELEASE, label: nextLabel(nextReleaseDates(releases, today)) }, ...dated]
+}
+
+/** 「次回」の選択肢の表記。期限を過ぎて残っているリリースも含むときは、日付を並べる。 */
+function nextLabel(dates: readonly string[]): string {
+  if (dates.length === 0) {
+    return '次回（予定なし）'
+  }
+  return `次回（${dates.map(formatReleaseDate).join('・')}）`
 }
 
 /**
@@ -104,7 +118,12 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
   // リリースで絞るときは、期間に関係なくリリースの課題を取得し、目盛りもそれに合わせて
   // 広げる。期間と「日付未設定を含む」は効かないため、触れないようにして誤解を防ぐ。
   const rangeLocked = filter.releases.length > 0
-  const rangeLockedHint = rangeLocked ? 'リリースで絞り込んでいる間は、期間に関係なく表示します' : undefined
+  // サマリーはリリースごとに数えるだけで、期間・グルーピング・ズーム・完了の行の出し分けを使わない。
+  // 押しても画面が変わらず壊れているように見えるため、触れないようにする。
+  const chartOnly = filter.view === 'summary'
+  const chartOnlyHint = chartOnly ? 'サマリーでは使いません。ガントで使えます' : undefined
+  const rangeHint =
+    chartOnlyHint ?? (rangeLocked ? 'リリースで絞り込んでいる間は、期間に関係なく表示します' : undefined)
   return (
     <div className={styles.bar}>
       <fieldset className={styles.zoomField}>
@@ -177,8 +196,8 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
           className={styles.input}
           value={filter.from}
           onChange={(event) => onChange({ from: event.target.value })}
-          disabled={rangeLocked}
-          title={rangeLockedHint}
+          disabled={rangeLocked || chartOnly}
+          title={rangeHint}
         />
       </label>
 
@@ -189,8 +208,8 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
           className={styles.input}
           value={filter.to}
           onChange={(event) => onChange({ to: event.target.value })}
-          disabled={rangeLocked}
-          title={rangeLockedHint}
+          disabled={rangeLocked || chartOnly}
+          title={rangeHint}
         />
       </label>
 
@@ -200,7 +219,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
        * 名前は aria-label で与える。legend を重ねると他のフィールドより 1 行ぶん
        * 背が高くなり、ツールバー全体がその高さに合わせて厚くなる。
        */}
-      <fieldset className={styles.groupField} aria-label="グルーピング">
+      <fieldset className={styles.groupField} aria-label="グルーピング" title={chartOnlyHint}>
         <div className={styles.groupSlots}>
           {GROUP_SLOT_LABELS.map((slotLabel, depth) => {
             // 上の段で使った軸は選べないようにする。1 つ上が「なし」の段も
@@ -212,7 +231,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
                 <select
                   className={styles.groupSelect}
                   value={filter.groupBy[depth] ?? NO_AXIS}
-                  disabled={depth > filter.groupBy.length}
+                  disabled={chartOnly || depth > filter.groupBy.length}
                   onChange={(event) =>
                     onChange({
                       groupBy: replaceAxis(filter.groupBy, depth, event.target.value as GroupBy | typeof NO_AXIS)
@@ -235,7 +254,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
         </div>
       </fieldset>
 
-      <fieldset className={styles.zoomField}>
+      <fieldset className={styles.zoomField} title={chartOnlyHint}>
         <legend className={styles.zoomLabel}>ズーム</legend>
         <div className={styles.zoomGroup}>
           {(Object.keys(ZOOM_LABELS) as Zoom[]).map((value) => (
@@ -245,6 +264,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
               className={styles.zoomButton}
               onClick={() => onChange({ zoom: value })}
               aria-pressed={value === filter.zoom}
+              disabled={chartOnly}
             >
               {ZOOM_LABELS[value]}
             </button>
@@ -252,21 +272,22 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
         </div>
       </fieldset>
 
-      <label className={styles.checkbox}>
+      <label className={styles.checkbox} title={chartOnlyHint}>
         <input
           type="checkbox"
           checked={filter.includeClosed}
           onChange={(event) => onChange({ includeClosed: event.target.checked })}
+          disabled={chartOnly}
         />
         <span>完了を含む</span>
       </label>
 
-      <label className={styles.checkbox} title={rangeLockedHint}>
+      <label className={styles.checkbox} title={rangeHint}>
         <input
           type="checkbox"
           checked={filter.includeNoDate}
           onChange={(event) => onChange({ includeNoDate: event.target.checked })}
-          disabled={rangeLocked}
+          disabled={rangeLocked || chartOnly}
         />
         <span>日付未設定を含む</span>
       </label>

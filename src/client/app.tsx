@@ -145,6 +145,31 @@ function truncatedHint(inRelease: boolean): string {
   return inRelease ? 'リリースやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
 }
 
+/**
+ * サマリーに「絞り込み中」と出す条件の表記。何も絞っていなければ空。
+ *
+ * 担当者の名前は、一覧が届く前は ID で代える。
+ */
+function summaryFilterNotes(
+  assigneeIds: readonly number[],
+  statusNames: readonly string[],
+  keyword: string,
+  members: readonly MemberSummary[]
+): string[] {
+  const notes: string[] = []
+  if (assigneeIds.length > 0) {
+    const names = assigneeIds.map((id) => members.find((member) => member.id === id)?.name ?? `ID ${id}`)
+    notes.push(`担当者 ${names.join('、')}`)
+  }
+  if (statusNames.length > 0) {
+    notes.push(`ステータス ${statusNames.join('、')}`)
+  }
+  if (keyword.trim() !== '') {
+    notes.push(`キーワード「${keyword.trim()}」`)
+  }
+  return notes
+}
+
 export default function App() {
   const [viewer, setViewer] = useState<Viewer | null>(null)
   /** セッション確認が終わるまでは画面を確定させない。 */
@@ -175,6 +200,8 @@ export default function App() {
    * 解決できなかった「次回」を「絞り込みなし」として扱ってしまう。
    */
   const [releasesFor, setReleasesFor] = useState<string | null>(null)
+  // サマリーで担当者の表を出しているリリース。サマリーはガントへ移ると外れるため、ここで持つ。
+  const [focusedRelease, setFocusedRelease] = useState<string | null>(null)
   const [holidays, setHolidays] = useState<Holiday[]>([])
 
   const [issues, setIssues] = useState<GanttIssue[]>([])
@@ -433,6 +460,8 @@ export default function App() {
   const projectIdsKey = filter.projectIds.join(',')
   const assigneeIdsKey = filter.assigneeIds.join(',')
   const statusNamesKey = encodeNameList(filter.statusNames)
+  // リリースの一覧がどの条件で取ったものか。期限を過ぎて未完了かは今日で変わるため、日付も含める。
+  const releasesKey = `${projectIdsKey}@${today}`
 
   useEffect(() => {
     const bypass = reloadToken !== membersReloadRef.current
@@ -441,7 +470,7 @@ export default function App() {
       setMembers([])
       setStatuses([])
       setReleases([])
-      setReleasesFor(projectIdsKey)
+      setReleasesFor(releasesKey)
       return
     }
     const controller = new AbortController()
@@ -463,21 +492,23 @@ export default function App() {
     // リリースの一覧は別に取る。まとめて待つと、片方の失敗で取れた側まで捨てることになる。
     const runReleases = async () => {
       try {
-        setReleases(await getReleases(ids, bypass, controller.signal))
-        setReleasesFor(projectIdsKey)
+        setReleases(await getReleases(ids, today, bypass, controller.signal))
+        setReleasesFor(releasesKey)
       } catch (error: unknown) {
         if (!isAbort(error)) {
           reportError(error)
           // 「次回」を解決できないまま課題の取得を待ち続けないよう、空の一覧で確定させる。
           setReleases([])
-          setReleasesFor(projectIdsKey)
+          setReleasesFor(releasesKey)
         }
       }
     }
     void run()
     void runReleases()
     return () => controller.abort()
-  }, [viewer, projectIdsKey, reloadToken, reportError])
+    // 担当者とステータスは今日に関係ないが、日付が変わったときに 1 回取り直すだけで、
+    // サーバーのキャッシュにも当たるため、effect は分けない。
+  }, [viewer, projectIdsKey, today, releasesKey, reloadToken, reportError])
 
   // --- キーワードのデバウンス ---
 
@@ -496,21 +527,18 @@ export default function App() {
    */
   // 「次回」は、選択中のプロジェクトにあるリリースの一覧と今日から決まる。
   const releaseDates = useMemo(
-    () =>
-      resolveReleaseDates(
-        filter.releases,
-        releases.map((release) => release.dueDate),
-        today
-      ),
+    () => resolveReleaseDates(filter.releases, releases, today),
     [filter.releases, releases, today]
   )
   const releaseDatesKey = releaseDates.join(',')
-  const releasesKnown = releasesFor === projectIdsKey
+  const releasesKnown = releasesFor === releasesKey
   // リリースの一覧を取り終えるまでは「次回」が決まらない。決まる前に取りに行くと、
   // 絞り込みのない取得が走って、すぐに取り直すことになる。
   const releasePending = filter.releases.length > 0 && !releasesKnown
   // 一覧を取り終えても「次回」に当たるリリースが無い。絞り込みを外して全件を出すことはしない。
   const releaseMissing = filter.releases.length > 0 && releasesKnown && releaseDates.length === 0
+  // サマリーはリリースを選ぶまで案内だけを出し、課題を使わない。取得して捨てることはしない。
+  const summaryIdle = filter.view === 'summary' && filter.releases.length === 0
 
   const inRelease = releaseDatesKey !== ''
   const {
@@ -574,6 +602,11 @@ export default function App() {
       setLoading(false)
       return
     }
+    if (summaryIdle) {
+      // 手元の課題は残しておく。ガントへ戻れば `summaryIdle` が下りて、この effect が取り直す。
+      setLoading(false)
+      return
+    }
     const controller = new AbortController()
 
     const run = async () => {
@@ -603,7 +636,7 @@ export default function App() {
     void run()
 
     return () => controller.abort()
-  }, [viewer, query, reloadToken, reportError, releasePending, releaseMissing])
+  }, [viewer, query, reloadToken, reportError, releasePending, releaseMissing, summaryIdle])
 
   // リリースで絞るときは、表示期間の指定に代えて、リリースの課題がすべて入る範囲を描く。
   // 期間はブックマークした URL に作った日のまま残るため、そのままだとバーが描けなくなっていく。
@@ -677,12 +710,12 @@ export default function App() {
     [patchFilter, handleScroll]
   )
 
-  // サマリーに「担当者で絞り込み中」と出すための名前。一覧が届く前は ID で代える。
-  const assigneeFilterNames = useMemo(
-    () => filter.assigneeIds.map((id) => members.find((member) => member.id === id)?.name ?? `ID ${id}`),
-    [filter.assigneeIds, members]
+  // サマリーに「絞り込み中」と出すための条件の表記。担当者の名前は、一覧が届く前は ID で代える。
+  const filterNotes = useMemo(
+    () => summaryFilterNotes(filter.assigneeIds, filter.statusNames, filter.keyword, members),
+    [filter.assigneeIds, filter.statusNames, filter.keyword, members]
   )
-  const clearAssignees = useCallback(() => patchFilter({ assigneeIds: [] }), [patchFilter])
+  const clearFilters = useCallback(() => patchFilter({ assigneeIds: [], statusNames: [], keyword: '' }), [patchFilter])
 
   if (!sessionChecked) {
     return <output className={styles.loading}>読み込み中…</output>
@@ -770,9 +803,11 @@ export default function App() {
             loading={loading}
             today={today}
             releaseMilestones={releaseMilestones}
+            focusedRelease={focusedRelease}
+            onFocusRelease={setFocusedRelease}
             onSelectAssignee={showAssigneeGantt}
-            assigneeFilterNames={assigneeFilterNames}
-            onClearAssignees={clearAssignees}
+            filterNotes={filterNotes}
+            onClearFilters={clearFilters}
             onScrollPosition={handleChartScroll}
           />
         ) : (

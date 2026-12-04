@@ -135,7 +135,7 @@ export function summarizeReleases(versions: BacklogVersion[]): ReleaseSummary[] 
     if (!due || version.archived) {
       continue
     }
-    const release = byDate.get(due) ?? { dueDate: due, milestones: [] }
+    const release = byDate.get(due) ?? { dueDate: due, milestones: [], unfinished: false }
     release.milestones.push({ projectId: version.projectId, name: version.name })
     byDate.set(due, release)
   }

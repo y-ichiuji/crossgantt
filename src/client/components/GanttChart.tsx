@@ -21,7 +21,13 @@ import {
   weekendBands
 } from '../../shared/gantt'
 import type { GanttGroup, IssueBar, TimelineScale } from '../../shared/gantt'
-import { formatDaysLeft, formatHours, isAwaitingReview } from '../../shared/release'
+import {
+  formatDaysLeft,
+  formatHours,
+  isAwaitingReview,
+  RELEASE_MISSING_HINT,
+  RELEASE_MISSING_MESSAGE
+} from '../../shared/release'
 import type { GanttIssue, Holiday, ViewFilter } from '../../shared/types'
 import type { ScrollPosition } from '../hide-on-scroll'
 import { AssigneeAvatar } from './AssigneeAvatar'
@@ -308,10 +314,8 @@ function EmptyState({ releaseMode, releaseSelected }: { releaseMode: boolean; re
   if (releaseSelected) {
     return (
       <div className={styles.empty}>
-        <p>選んだリリースに当たるマイルストーンがありません。</p>
-        <p className={styles.emptyHint}>
-          「次回」は今日以降に期限を迎えるマイルストーンです。プロジェクトやリリースの選択を見直してください。
-        </p>
+        <p>{RELEASE_MISSING_MESSAGE}</p>
+        <p className={styles.emptyHint}>{RELEASE_MISSING_HINT}</p>
       </div>
     )
   }
@@ -431,12 +435,14 @@ function GroupSection({
 function GroupProgress({ group, today, milestones }: { group: GanttGroup; today: string; milestones?: string }) {
   const { progress, releaseDate } = group
   const percent = progress.total > 0 ? Math.round((progress.closed / progress.total) * 100) : 0
-  const hours = `予定 ${formatHours(progress.estimatedHours)}${progress.missingEstimates > 0 ? `（未入力 ${progress.missingEstimates}）` : ''}`
+  // 完了していない課題だけの合計。リリース全体の見積もりと読まれないよう「残り」と付ける。
+  const hours = `残り予定 ${formatHours(progress.estimatedHours)}${progress.missingEstimates > 0 ? `（未入力 ${progress.missingEstimates}）` : ''}`
   return (
     <div className={styles.groupProgress} data-testid="group-progress">
       {releaseDate ? (
         <>
-          <span className={styles.daysLeft} data-past={releaseDate < today}>
+          {/* 期限を過ぎても、残りが無ければ遅れではないので赤くしない。 */}
+          <span className={styles.daysLeft} data-past={releaseDate < today && progress.remaining > 0}>
             {formatDaysLeft(today, releaseDate)}
           </span>
           {/* 数字は隣の「完了 / 全」で読めるため、棒は飾りとして読み上げから外す。 */}

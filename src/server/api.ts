@@ -21,6 +21,7 @@ import type {
   IssuesResponse,
   MemberSummary,
   ProjectSummary,
+  ReleaseSummary as Release,
   StatusGroup,
   Viewer
 } from '../shared/types'
@@ -30,7 +31,7 @@ import { clearSession, readSession, writeSession } from './auth/session'
 import type { SessionRecord, UserStore } from './auth/session'
 import type { BacklogStatus, BacklogUser, BacklogVersion } from './backlog/api-types'
 import { BacklogApiError, BacklogClient } from './backlog/client'
-import { fetchGanttIssues } from './backlog/issues'
+import { fetchGanttIssues, unfinishedReleaseDates } from './backlog/issues'
 import {
   fetchProjectMembers,
   fetchProjects,
@@ -341,6 +342,48 @@ function cachedVersions(ctx: ApiContext, authed: Authed, projectIds: number[], b
 }
 
 /**
+ * 期限を過ぎたリリースのうち、確かめる数の上限。新しいものから数える。
+ *
+ * リリースごとに件数の問い合わせが 1 回要る。アーカイブされずに残った古いマイルストーンが
+ * 多いと、そのぶん毎回の問い合わせが増えるため、遡るのはここまでにする。
+ */
+const MAX_PAST_RELEASES_CHECKED = 10
+
+/**
+ * 期限を過ぎて、完了していない課題が残っているリリースの期限日を、キャッシュ経由で集める。
+ *
+ * 課題のステータスで変わるため、課題と同じ短い時間だけ持つ。
+ */
+function cachedUnfinishedReleases(
+  ctx: ApiContext,
+  authed: Authed,
+  input: { projectIds: number[]; versions: BacklogVersion[]; releases: Release[]; today: string; bypass: boolean }
+): string[] {
+  const { projectIds, versions, releases, today, bypass } = input
+  const past = releases.filter((release) => release.dueDate < today).slice(-MAX_PAST_RELEASES_CHECKED)
+  if (past.length === 0) {
+    return []
+  }
+  return ctx.cache.withJson<string[]>(
+    'unfinished',
+    [authed.scope, projectIds.join(','), today, past.map((release) => release.dueDate).join(',')],
+    ISSUES_TTL,
+    bypass,
+    () => {
+      const openStatusIds = resolveStatusIds(cachedStatusGroups(ctx, authed, projectIds, bypass), [], false)
+      return unfinishedReleaseDates(
+        authed.client,
+        past.map((release) => ({
+          dueDate: release.dueDate,
+          milestoneIds: milestonesDueOn(versions, [release.dueDate])
+        })),
+        openStatusIds
+      )
+    }
+  )
+}
+
+/**
  * リリースの指定を解釈する。
  *
  * クライアントは `next` を解決してから期限日だけを送る。期限日として読めない値は落とす。
@@ -611,15 +654,22 @@ const HANDLERS = new Map<string, ApiHandler>([
     (ctx, params) => {
       const authed = authenticate(ctx)
       const bypass = parseBool(params.refresh, false)
-      const projects = accessibleProjects(ctx, authed, parseIdList(params.projectIds), bypass)
-      return summarizeReleases(
-        cachedVersions(
-          ctx,
-          authed,
-          projects.map((project) => project.id),
-          bypass
-        )
+      const projectIds = accessibleProjects(ctx, authed, parseIdList(params.projectIds), bypass).map(
+        (project) => project.id
       )
+      const versions = cachedVersions(ctx, authed, projectIds, bypass)
+      const releases = summarizeReleases(versions)
+      // 今日はクライアントが渡す。利用者のいる場所の日付で「期限を過ぎたか」を決めるため。
+      const today = params.today !== undefined && isDateKey(params.today) ? params.today : null
+      if (today === null) {
+        return releases
+      }
+      const unfinished = cachedUnfinishedReleases(ctx, authed, { projectIds, versions, releases, today, bypass })
+      // summarizeReleases が作ったばかりの値なので、そのまま書き換えてよい。
+      for (const release of releases) {
+        release.unfinished = unfinished.includes(release.dueDate)
+      }
+      return releases
     }
   ],
   ['issues', handleIssues],

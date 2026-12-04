@@ -87,13 +87,15 @@ describe('リリース', () => {
 
   it('期限日が同じマイルストーンをプロジェクトをまたいで束ね、期限日の順に並べる', () => {
     expect(summarizeReleases(versions)).toEqual([
-      { dueDate: '2026-09-16', milestones: [{ projectId: 100, name: 'v1.0' }] },
+      // 期限を過ぎて残っているかは、課題を数える api.ts の側で付ける。
+      { dueDate: '2026-09-16', milestones: [{ projectId: 100, name: 'v1.0' }], unfinished: false },
       {
         dueDate: '2026-09-30',
         milestones: [
           { projectId: 100, name: 'v1.1' },
           { projectId: 200, name: '2026.09' }
-        ]
+        ],
+        unfinished: false
       }
     ])
   })

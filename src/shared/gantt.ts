@@ -169,6 +169,37 @@ export function summarizeProgress(issues: readonly GanttIssue[], today: string):
   return stats
 }
 
+/**
+ * 親課題 ID から、その子課題が属するリリースの期限日を引く表。
+ *
+ * 親課題と子課題が同じリリースに入っていると、作業の実体は子課題にあるのに両方を数えて、
+ * 残りの件数と予定時間が膨らむ。同じリリースに子課題がある親課題を進み具合から外すために使う。
+ */
+function childReleaseIndex(issues: readonly GanttIssue[]): Map<number, Set<string>> {
+  const index = new Map<number, Set<string>>()
+  for (const issue of issues) {
+    if (issue.parentIssueId === null || issue.parentIssueId === issue.id) {
+      continue
+    }
+    const dates = index.get(issue.parentIssueId) ?? new Set<string>()
+    for (const date of issue.releaseDates) {
+      dates.add(date)
+    }
+    index.set(issue.parentIssueId, dates)
+  }
+  return index
+}
+
+/**
+ * リリースの進み具合に数える課題。そのリリースに属する課題のうち、同じリリースに
+ * 子課題がある親課題を除いたもの。
+ */
+export function issuesToCount(issues: readonly GanttIssue[], releaseDate: string): GanttIssue[] {
+  const inRelease = issues.filter((issue) => issue.releaseDates.includes(releaseDate))
+  const index = childReleaseIndex(inRelease)
+  return inRelease.filter((issue) => !index.get(issue.id)?.has(releaseDate))
+}
+
 /** 表示期間に重なる課題だけを残す。日付なし課題は常に除外する。 */
 export function filterByRange(issues: GanttIssue[], from: string, to: string, today: string): GanttIssue[] {
   return issues.filter((issue) => {
@@ -220,6 +251,8 @@ export type GanttGroup = {
    *
    * リリースで絞り込んでいるときの見出しに使う。完了した課題も数えるため、
    * 完了した課題の行を出していなくても「完了 8 / 全 20」のように出せる。
+   * 同じリリースに子課題がある親課題は数えない（`countsTowardProgress`）ため、
+   * `issueCount` より少なくなることがある。
    */
   progress: ProgressStats
   /** 担当者別のときだけ入る。見出しにアイコンを出すために使う。 */
@@ -392,6 +425,37 @@ type InsertContext = {
   today: string
   projectNames: Record<number, string>
   options: GroupOptions
+  /** `childReleaseIndex` の表。リリースで絞っていないときは空。 */
+  childReleases: Map<number, Set<string>>
+}
+
+/**
+ * 課題を見出しの進み具合に数えるか。同じリリースに子課題がある親課題は数えない。
+ *
+ * `scopeDate` は、上の段でリリース日別に分けていればその期限日。分けていなければ、
+ * 課題が属する選んだリリースのどれかに子課題があれば数えない。
+ */
+function countsTowardProgress(issue: GanttIssue, scopeDate: string | null, context: InsertContext): boolean {
+  const childDates = context.childReleases.get(issue.id)
+  if (!childDates) {
+    return true
+  }
+  if (scopeDate !== null) {
+    return !childDates.has(scopeDate)
+  }
+  const selected = context.options.releaseDates ?? []
+  return !issue.releaseDates.some((date) => selected.includes(date) && childDates.has(date))
+}
+
+/** グループの件数と進み具合に課題を 1 件数え足す。重複の除外は呼び出し側で行う。 */
+function countInto(group: GanttGroup, issue: GanttIssue, scopeDate: string | null, context: InsertContext): void {
+  group.issueCount += 1
+  if (isOverdue(issue, context.today)) {
+    group.overdueCount += 1
+  }
+  if (countsTowardProgress(issue, scopeDate, context)) {
+    countProgress(group.progress, issue, context.today)
+  }
 }
 
 /** 課題を 1 件、`depth` 段目以降のグループへ振り分ける。 */
@@ -400,14 +464,16 @@ function insert(
   parentKey: string,
   issue: GanttIssue,
   depth: number,
-  context: InsertContext
+  context: InsertContext,
+  scopeDate: string | null
 ): void {
-  const { axes, today } = context
+  const { axes } = context
   const groupBy = axes[depth]
   const isLeaf = depth === axes.length - 1
 
   for (const slot of slotsOf(issue, groupBy, context.projectNames, context.options)) {
     const key = `${parentKey}${KEY_SEPARATOR}${escapeKeyPart(slot.key)}`
+    const slotScope = slot.releaseDate ?? scopeDate
     let bucket = level.get(key)
     if (!bucket) {
       bucket = {
@@ -436,18 +502,14 @@ function insert(
     // どちらの枝からも同じプロジェクトへ集まる場合など）。件数も行も一度だけ。
     if (!bucket.seen.has(issue.id)) {
       bucket.seen.add(issue.id)
-      bucket.group.issueCount += 1
-      if (isOverdue(issue, today)) {
-        bucket.group.overdueCount += 1
-      }
-      countProgress(bucket.group.progress, issue, today)
+      countInto(bucket.group, issue, slotScope, context)
       if (isLeaf) {
         bucket.group.issues.push(issue)
       }
     }
 
     if (!isLeaf) {
-      insert(bucket.children, key, issue, depth + 1, context)
+      insert(bucket.children, key, issue, depth + 1, context, slotScope)
     }
   }
 }
@@ -484,9 +546,16 @@ export function groupIssues(
     return []
   }
   const roots = new Map<string, Bucket>()
-  const context: InsertContext = { axes: groupBy, today, projectNames, options }
+  const context: InsertContext = {
+    axes: groupBy,
+    today,
+    projectNames,
+    options,
+    // 親課題を外すのは、リリースの進み具合を数えるときだけ。
+    childReleases: options.releaseDates ? childReleaseIndex(issues) : new Map<number, Set<string>>()
+  }
   for (const issue of issues) {
-    insert(roots, '', issue, 0, context)
+    insert(roots, '', issue, 0, context, null)
   }
   return finalize(roots)
 }

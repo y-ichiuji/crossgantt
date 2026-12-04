@@ -162,6 +162,19 @@ describe('FilterBar', () => {
     expect((screen.getByLabelText('完了を含む') as HTMLInputElement).disabled).toBe(false)
   })
 
+  it('サマリーを表示している間は、ガントにしか効かない操作を無効にする', () => {
+    setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
+    const isDisabled = (element: Element) => element.matches(':disabled')
+    expect(isDisabled(screen.getByLabelText('開始'))).toBe(true)
+    expect(isDisabled(screen.getByLabelText('大項目'))).toBe(true)
+    expect(isDisabled(screen.getByRole('button', { name: '週' }))).toBe(true)
+    expect(isDisabled(screen.getByLabelText('完了を含む'))).toBe(true)
+    expect(isDisabled(screen.getByLabelText('日付未設定を含む'))).toBe(true)
+    // 数える対象を決める絞り込みと、表示の切り替えは操作できる。
+    expect(isDisabled(screen.getByRole('button', { name: 'ガント' }))).toBe(false)
+    expect(isDisabled(screen.getByLabelText('キーワード'))).toBe(false)
+  })
+
   it('リリースで絞り込んでいなければ期間を操作できる', () => {
     setup()
     expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(false)

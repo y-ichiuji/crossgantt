@@ -10,6 +10,7 @@ import {
   hasNoDate,
   holidayBands,
   isOverdue,
+  issuesToCount,
   minorTicks,
   monthTicks,
   FALLBACK_STATUS_COLOR,
@@ -632,6 +633,42 @@ describe('グループの進み具合', () => {
   it('summarizeProgress も重複を 1 件と数える', () => {
     const issue = makeIssue()
     expect(summarizeProgress([issue, issue], TODAY).total).toBe(1)
+  })
+})
+
+describe('親課題と子課題の数え方', () => {
+  const SEP16 = '2026-09-16'
+  const SEP30 = '2026-09-30'
+  // 親は 9/16 と 9/30 の両方に入り、子は 9/16 にだけ入る。
+  const parent = makeIssue({ id: 1, releaseDates: [SEP16, SEP30], estimatedHours: 8 })
+  const child = makeIssue({ id: 2, parentIssueId: 1, releaseDates: [SEP16], estimatedHours: 3 })
+  const other = makeIssue({ id: 3, releaseDates: [SEP16], estimatedHours: 2 })
+
+  it('同じリリースに子課題がある親課題は数えない', () => {
+    expect(issuesToCount([parent, child, other], SEP16).map((issue) => issue.id)).toEqual([2, 3])
+  })
+
+  it('子課題が別のリリースにしか無ければ、親課題も数える', () => {
+    expect(issuesToCount([parent, child, other], SEP30).map((issue) => issue.id)).toEqual([1])
+  })
+
+  it('リリース日別の見出しでも、そのリリースに子課題がある親課題は数えない', () => {
+    const groups = groupIssues([parent, child, other], ['release'], TODAY, {}, { releaseDates: [SEP16, SEP30] })
+    const progressOf = (date: string) => groups.find((group) => group.releaseDate === date)?.progress
+    expect(progressOf(SEP16)).toMatchObject({ total: 2, estimatedHours: 5 })
+    expect(progressOf(SEP30)).toMatchObject({ total: 1, estimatedHours: 8 })
+    // 行には親課題も出す。数えないのは見出しの数字だけ。
+    expect(groups[0].issues.map((issue) => issue.id)).toEqual([1, 2, 3])
+  })
+
+  it('リリース日で分けていない見出しでも、選んだリリースに子課題がある親課題は数えない', () => {
+    const [group] = groupIssues([parent, child, other], ['project'], TODAY, {}, { releaseDates: [SEP16] })
+    expect(group.progress.total).toBe(2)
+  })
+
+  it('リリースで絞っていなければ、親課題もこれまでどおり数える', () => {
+    const [group] = groupIssues([parent, child, other], ['project'], TODAY)
+    expect(group.progress.total).toBe(3)
   })
 })
 

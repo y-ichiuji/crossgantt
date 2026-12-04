@@ -37,7 +37,7 @@ describe('parseReleaseTokens', () => {
 })
 
 describe('resolveReleaseDates', () => {
-  const available = ['2026-09-01', '2026-09-16', '2026-09-30']
+  const available = ['2026-09-01', '2026-09-16', '2026-09-30'].map((dueDate) => ({ dueDate, unfinished: false }))
 
   it('次回は今日以降で最も早いリリースになる', () => {
     expect(resolveReleaseDates([NEXT_RELEASE], available, '2026-09-10')).toEqual(['2026-09-16'])
@@ -49,6 +49,21 @@ describe('resolveReleaseDates', () => {
 
   it('今日以降のリリースが無ければ次回は何にも解決しない', () => {
     expect(resolveReleaseDates([NEXT_RELEASE], available, '2026-10-01')).toEqual([])
+  })
+
+  it('期限を過ぎても完了していない課題が残るリリースは、次回に含める', () => {
+    const withLeftover = [
+      { dueDate: '2026-08-20', unfinished: false },
+      { dueDate: '2026-09-01', unfinished: true },
+      { dueDate: '2026-09-16', unfinished: false }
+    ]
+    expect(resolveReleaseDates([NEXT_RELEASE], withLeftover, '2026-09-10')).toEqual(['2026-09-01', '2026-09-16'])
+  })
+
+  it('今日以降のリリースが無くても、期限を過ぎて残っているリリースには解決する', () => {
+    expect(resolveReleaseDates([NEXT_RELEASE], [{ dueDate: '2026-09-01', unfinished: true }], '2026-10-01')).toEqual([
+      '2026-09-01'
+    ])
   })
 
   it('日付で選んだものは一覧に無くても残し、次回と重なれば 1 つにまとめる', () => {

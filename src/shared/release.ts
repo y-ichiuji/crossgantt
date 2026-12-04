@@ -7,7 +7,7 @@
 import { dayOfWeek, diffDays, formatShort, isDateKey } from './date'
 import type { GanttIssue, ReleaseSummary } from './types'
 
-/** 「今日以降で最も近いリリース」を表す選択値。 */
+/** 「今日以降で最も近いリリースと、期限を過ぎても終わっていないリリース」を表す選択値。 */
 export const NEXT_RELEASE = 'next'
 
 /**
@@ -40,21 +40,45 @@ export function parseReleaseTokens(values: readonly string[]): string[] {
   return (next ? [NEXT_RELEASE, ...sorted] : sorted).slice(0, MAX_RELEASES)
 }
 
+/** 「次回」の解決に使うリリースの情報。 */
+type ReleaseState = Pick<ReleaseSummary, 'dueDate' | 'unfinished'>
+
+/**
+ * 「次回」に当たる期限日。昇順に並べる。
+ *
+ * 今日以降で最も早いリリースと、期限を過ぎたのに完了していない課題が残っているリリース。
+ * 終わらないまま期限を過ぎたリリースこそ朝会で共有したいものなので、次のリリースへ
+ * 飛ばして画面から消すことはしない。
+ */
+export function nextReleaseDates(available: readonly ReleaseState[], today: string): string[] {
+  const upcoming = available
+    .map((release) => release.dueDate)
+    .filter((date) => date >= today)
+    .toSorted()[0]
+  const dates = available
+    .filter((release) => release.unfinished && release.dueDate < today)
+    .map((release) => release.dueDate)
+  return (upcoming ? [...dates, upcoming] : dates).toSorted()
+}
+
 /**
  * 選択値を期限日の一覧へ解決する。
  *
- * `next` は、`available`（選択中のプロジェクトにあるリリースの期限日）のうち
- * 今日以降で最も早いものになる。該当が無ければ何にも解決しない。
+ * `next` は `nextReleaseDates` のとおり、`available`（選択中のプロジェクトにあるリリース）
+ * から決まる。該当が無ければ何にも解決しない。
  * 日付で選んだものは、一覧に無くてもそのまま残す（共有 URL で開いた直後など、
  * 一覧の取得が済む前でも意味が変わらないようにするため）。
  */
-export function resolveReleaseDates(tokens: readonly string[], available: readonly string[], today: string): string[] {
+export function resolveReleaseDates(
+  tokens: readonly string[],
+  available: readonly ReleaseState[],
+  today: string
+): string[] {
   const dates = new Set<string>()
   for (const token of tokens) {
     if (token === NEXT_RELEASE) {
-      const next = available.filter((date) => date >= today).toSorted()[0]
-      if (next) {
-        dates.add(next)
+      for (const date of nextReleaseDates(available, today)) {
+        dates.add(date)
       }
     } else {
       dates.add(token)
@@ -110,3 +134,12 @@ export function describeMilestones(release: ReleaseSummary, projectKeys: Record<
 export function formatHours(hours: number): string {
   return `${Math.round(hours * 10) / 10}h`
 }
+
+/**
+ * 選んだリリースに当たるマイルストーンが無いときの案内。
+ *
+ * ガントとサマリーの両方で出す。片方だけ直して食い違わないよう、文言はここにまとめる。
+ */
+export const RELEASE_MISSING_MESSAGE = '選んだリリースに当たるマイルストーンがありません。'
+export const RELEASE_MISSING_HINT =
+  '「次回」は今日以降で最も近いリリースと、期限を過ぎても完了していない課題が残るリリースです。プロジェクトやリリースの選択を見直してください。'

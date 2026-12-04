@@ -445,6 +445,42 @@ function keepsIssue(raw: BacklogIssue, kind: QueryKind, local: LocalFilters): bo
 }
 
 /**
+ * 期限を過ぎたリリースのうち、完了していない課題が残っているものの期限日。昇順に並べる。
+ *
+ * 「次回」に、終わらないまま期限を過ぎたリリースも含めるために使う。リリースごとに
+ * `/issues/count` を 1 回ずつ問い合わせる。完了していないステータスの ID が多くて URL に
+ * 収まらないときは、ステータスを分けて数えて合計する（1 つの課題のステータスは 1 つなので、
+ * 分けて数えても重ならない）。
+ */
+export function unfinishedReleaseDates(
+  client: BacklogClient,
+  releases: { dueDate: string; milestoneIds: number[] }[],
+  openStatusIds: number[]
+): string[] {
+  const requests: BacklogRequest[] = []
+  const owners: string[] = []
+  for (const { dueDate, milestoneIds } of releases) {
+    const fits = (statusIds: number[]) =>
+      queryUrlLength(client.space, { 'milestoneId[]': milestoneIds, 'statusId[]': statusIds }) <= MAX_URL_LENGTH
+    for (const statusIds of splitIds(openStatusIds, fits)) {
+      requests.push({ path: '/issues/count', params: { 'milestoneId[]': milestoneIds, 'statusId[]': statusIds } })
+      owners.push(dueDate)
+    }
+  }
+  if (requests.length === 0) {
+    return []
+  }
+  const counts = client.getMany<BacklogCountResponse>(requests)
+  const dates = new Set<string>()
+  for (const [index, response] of counts.entries()) {
+    if (typeof response.count === 'number' && response.count > 0) {
+      dates.add(owners[index])
+    }
+  }
+  return [...dates].toSorted()
+}
+
+/**
  * 表示期間に重なる課題（および任意で日付未設定の課題）をまとめて取得する。
  */
 export function fetchGanttIssues(

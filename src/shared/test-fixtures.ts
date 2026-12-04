@@ -48,13 +48,14 @@ export const MEMBERS: MemberSummary[] = [
 ]
 
 export const RELEASES: ReleaseSummary[] = [
-  { dueDate: '2026-09-16', milestones: [{ projectId: 100, name: 'v1.0' }] },
+  { dueDate: '2026-09-16', milestones: [{ projectId: 100, name: 'v1.0' }], unfinished: false },
   {
     dueDate: '2026-09-30',
     milestones: [
       { projectId: 100, name: 'v1.1' },
       { projectId: 200, name: '2026.09' }
-    ]
+    ],
+    unfinished: false
   }
 ]
 
