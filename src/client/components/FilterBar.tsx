@@ -3,8 +3,19 @@ import type { ReactNode } from 'react'
 // 型としてだけ参照する（段数の照合に使う）ので、実行時の import は増やさない。
 import type { MAX_GROUP_DEPTH } from '../../shared/filter'
 import { projectColor } from '../../shared/gantt'
-import type { GroupBy, MemberSummary, ProjectSummary, StatusGroup, ViewFilter, Zoom } from '../../shared/types'
+import { formatReleaseDate, NEXT_RELEASE, nextReleaseDates, parseReleaseTokens } from '../../shared/release'
+import type {
+  GroupBy,
+  MemberSummary,
+  ProjectSummary,
+  ReleaseSummary,
+  StatusGroup,
+  ViewFilter,
+  ViewMode,
+  Zoom
+} from '../../shared/types'
 import { MultiSelect } from './MultiSelect'
+import type { MultiSelectOption } from './MultiSelect'
 
 import styles from './FilterBar.module.css'
 
@@ -14,6 +25,10 @@ type Props = {
   projects: ProjectSummary[]
   members: MemberSummary[]
   statuses: StatusGroup[]
+  /** 選択中のプロジェクトにあるリリース。 */
+  releases: ReleaseSummary[]
+  /** JST における今日。「次回」がどの日に当たるかを出すために使う。 */
+  today: string
   loading: boolean
   /** 右端に並べる操作ボタン（再読込・ログアウトなど）。 */
   actions?: ReactNode
@@ -23,7 +38,43 @@ const GROUP_LABELS: Record<GroupBy, string> = {
   assignee: '担当者別',
   project: 'プロジェクト別',
   milestone: 'マイルストーン別',
+  release: 'リリース日別',
   category: 'カテゴリ別'
+}
+
+const VIEW_LABELS: Record<ViewMode, string> = {
+  gantt: 'ガント',
+  summary: 'サマリー'
+}
+
+/**
+ * リリースの選択肢。先頭に「次回」を置き、続けて期限日の昇順に並べる。
+ *
+ * 選択済みの日付が一覧に無い（共有 URL で開いた、マイルストーンがアーカイブされた）
+ * ときも、外せるように選択肢へ残す。
+ */
+function releaseOptions(releases: ReleaseSummary[], selected: string[], today: string): MultiSelectOption[] {
+  const dates = new Set(releases.map((release) => release.dueDate))
+  const extra = selected.filter((value) => value !== NEXT_RELEASE && !dates.has(value))
+  const dated = [
+    ...releases.map((release) => ({
+      value: release.dueDate,
+      // 期限を過ぎても終わっていないことを、日付で選ぶときにも分かるようにする。
+      label: release.unfinished
+        ? `${formatReleaseDate(release.dueDate)} 未完了あり`
+        : formatReleaseDate(release.dueDate)
+    })),
+    ...extra.map((date) => ({ value: date, label: formatReleaseDate(date) }))
+  ].toSorted((a, b) => a.value.localeCompare(b.value))
+  return [{ value: NEXT_RELEASE, label: nextLabel(nextReleaseDates(releases, today)) }, ...dated]
+}
+
+/** 「次回」の選択肢の表記。期限を過ぎて残っているリリースも含むときは、日付を並べる。 */
+function nextLabel(dates: readonly string[]): string {
+  if (dates.length === 0) {
+    return '次回（予定なし）'
+  }
+  return `次回（${dates.map(formatReleaseDate).join('・')}）`
 }
 
 /**
@@ -63,9 +114,35 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
 }
 
 /** 表示条件を操作するツールバー。 */
-export function FilterBar({ filter, onChange, projects, members, statuses, loading, actions }: Props) {
+export function FilterBar({ filter, onChange, projects, members, statuses, releases, today, loading, actions }: Props) {
+  // リリースで絞るときは、期間に関係なくリリースの課題を取得し、目盛りもそれに合わせて
+  // 広げる。期間と「日付未設定を含む」は効かないため、触れないようにして誤解を防ぐ。
+  const rangeLocked = filter.releases.length > 0
+  // サマリーはリリースごとに数えるだけで、期間・グルーピング・ズーム・完了の行の出し分けを使わない。
+  // 押しても画面が変わらず壊れているように見えるため、触れないようにする。
+  const chartOnly = filter.view === 'summary'
+  const chartOnlyHint = chartOnly ? 'サマリーでは使いません。ガントで使えます' : undefined
+  const rangeHint =
+    chartOnlyHint ?? (rangeLocked ? 'リリースで絞り込んでいる間は、期間に関係なく表示します' : undefined)
   return (
     <div className={styles.bar}>
+      <fieldset className={styles.zoomField}>
+        <legend className={styles.zoomLabel}>表示</legend>
+        <div className={styles.zoomGroup}>
+          {(Object.keys(VIEW_LABELS) as ViewMode[]).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={styles.zoomButton}
+              onClick={() => onChange({ view: value })}
+              aria-pressed={value === filter.view}
+            >
+              {VIEW_LABELS[value]}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
       <MultiSelect
         label="プロジェクト"
         emptyLabel="未選択"
@@ -77,6 +154,16 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         }))}
         selected={filter.projectIds.map(String)}
         onChange={(values) => onChange({ projectIds: values.map(Number) })}
+      />
+
+      <MultiSelect
+        label="リリース"
+        emptyLabel="指定なし"
+        options={releaseOptions(releases, filter.releases, today)}
+        selected={filter.releases}
+        // URL から読み直したときと同じ並びにそろえる。
+        onChange={(values) => onChange({ releases: parseReleaseTokens(values) })}
+        disabled={loading}
       />
 
       <MultiSelect
@@ -109,6 +196,8 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
           className={styles.input}
           value={filter.from}
           onChange={(event) => onChange({ from: event.target.value })}
+          disabled={rangeLocked || chartOnly}
+          title={rangeHint}
         />
       </label>
 
@@ -119,6 +208,8 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
           className={styles.input}
           value={filter.to}
           onChange={(event) => onChange({ to: event.target.value })}
+          disabled={rangeLocked || chartOnly}
+          title={rangeHint}
         />
       </label>
 
@@ -128,7 +219,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
        * 名前は aria-label で与える。legend を重ねると他のフィールドより 1 行ぶん
        * 背が高くなり、ツールバー全体がその高さに合わせて厚くなる。
        */}
-      <fieldset className={styles.groupField} aria-label="グルーピング">
+      <fieldset className={styles.groupField} aria-label="グルーピング" title={chartOnlyHint}>
         <div className={styles.groupSlots}>
           {GROUP_SLOT_LABELS.map((slotLabel, depth) => {
             // 上の段で使った軸は選べないようにする。1 つ上が「なし」の段も
@@ -140,7 +231,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
                 <select
                   className={styles.groupSelect}
                   value={filter.groupBy[depth] ?? NO_AXIS}
-                  disabled={depth > filter.groupBy.length}
+                  disabled={chartOnly || depth > filter.groupBy.length}
                   onChange={(event) =>
                     onChange({
                       groupBy: replaceAxis(filter.groupBy, depth, event.target.value as GroupBy | typeof NO_AXIS)
@@ -163,7 +254,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         </div>
       </fieldset>
 
-      <fieldset className={styles.zoomField}>
+      <fieldset className={styles.zoomField} title={chartOnlyHint}>
         <legend className={styles.zoomLabel}>ズーム</legend>
         <div className={styles.zoomGroup}>
           {(Object.keys(ZOOM_LABELS) as Zoom[]).map((value) => (
@@ -173,6 +264,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
               className={styles.zoomButton}
               onClick={() => onChange({ zoom: value })}
               aria-pressed={value === filter.zoom}
+              disabled={chartOnly}
             >
               {ZOOM_LABELS[value]}
             </button>
@@ -180,20 +272,22 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         </div>
       </fieldset>
 
-      <label className={styles.checkbox}>
+      <label className={styles.checkbox} title={chartOnlyHint}>
         <input
           type="checkbox"
           checked={filter.includeClosed}
           onChange={(event) => onChange({ includeClosed: event.target.checked })}
+          disabled={chartOnly}
         />
         <span>完了を含む</span>
       </label>
 
-      <label className={styles.checkbox}>
+      <label className={styles.checkbox} title={rangeHint}>
         <input
           type="checkbox"
           checked={filter.includeNoDate}
           onChange={(event) => onChange({ includeNoDate: event.target.checked })}
+          disabled={rangeLocked || chartOnly}
         />
         <span>日付未設定を含む</span>
       </label>

@@ -18,6 +18,8 @@ import {
   startOfWeek,
   toTime
 } from './date'
+import { MAX_RANGE_DAYS } from './filter'
+import { formatReleaseDate, isReviewStatus } from './release'
 import type { GanttIssue, GroupBy, Holiday, Zoom } from './types'
 
 /**
@@ -113,6 +115,91 @@ export function hasNoDate(issue: GanttIssue): boolean {
   return !issue.startDate && !issue.dueDate
 }
 
+/** 課題の集まりの進み具合。 */
+export type ProgressStats = {
+  total: number
+  closed: number
+  /** 完了していない課題の数。 */
+  remaining: number
+  /** 完了していない、レビュー待ちの課題の数。 */
+  awaitingReview: number
+  /** 完了していない、期限を過ぎた課題の数。 */
+  overdue: number
+  /** 完了していない課題の予定時間の合計。 */
+  estimatedHours: number
+  /** 完了していない課題のうち、予定時間が入っていないものの数。 */
+  missingEstimates: number
+}
+
+function emptyProgress(): ProgressStats {
+  return { total: 0, closed: 0, remaining: 0, awaitingReview: 0, overdue: 0, estimatedHours: 0, missingEstimates: 0 }
+}
+
+/** 課題 1 件を数え足す。重複の除外は呼び出し側で行う。 */
+function countProgress(stats: ProgressStats, issue: GanttIssue, today: string): void {
+  stats.total += 1
+  if (issue.isClosed) {
+    stats.closed += 1
+    return
+  }
+  stats.remaining += 1
+  if (isReviewStatus(issue.statusName)) {
+    stats.awaitingReview += 1
+  }
+  if (isOverdue(issue, today)) {
+    stats.overdue += 1
+  }
+  if (issue.estimatedHours === null) {
+    stats.missingEstimates += 1
+  } else {
+    stats.estimatedHours += issue.estimatedHours
+  }
+}
+
+/** 課題の集まりを数える。同じ課題が何度含まれていても 1 件と数える。 */
+export function summarizeProgress(issues: readonly GanttIssue[], today: string): ProgressStats {
+  const stats = emptyProgress()
+  const seen = new Set<number>()
+  for (const issue of issues) {
+    if (!seen.has(issue.id)) {
+      seen.add(issue.id)
+      countProgress(stats, issue, today)
+    }
+  }
+  return stats
+}
+
+/**
+ * 親課題 ID から、その子課題が属するリリースの期限日を引く表。
+ *
+ * 親課題と子課題が同じリリースに入っていると、作業の実体は子課題にあるのに両方を数えて、
+ * 残りの件数と予定時間が膨らむ。同じリリースに子課題がある親課題を進み具合から外すために使う。
+ */
+function childReleaseIndex(issues: readonly GanttIssue[]): Map<number, Set<string>> {
+  const index = new Map<number, Set<string>>()
+  for (const issue of issues) {
+    if (issue.parentIssueId === null || issue.parentIssueId === issue.id) {
+      continue
+    }
+    const dates = index.get(issue.parentIssueId) ?? new Set<string>()
+    for (const date of issue.releaseDates) {
+      dates.add(date)
+    }
+    index.set(issue.parentIssueId, dates)
+  }
+  return index
+}
+
+/**
+ * リリースの進み具合に数える課題。そのリリースに属する課題のうち、同じリリースに
+ * 子課題がある親課題を除いたもの。
+ */
+export function issuesToCount(issues: readonly GanttIssue[], releaseDate: string): GanttIssue[] {
+  const inRelease = issues.filter((issue) => issue.releaseDates.includes(releaseDate))
+  const index = childReleaseIndex(inRelease)
+  return inRelease.filter((issue) => !index.get(issue.id)?.has(releaseDate))
+}
+
 /** 表示期間に重なる課題だけを残す。日付なし課題は常に除外する。 */
 export function filterByRange(issues: GanttIssue[], from: string, to: string, today: string): GanttIssue[] {
   return issues.filter((issue) => {
@@ -159,8 +246,31 @@ export type GanttGroup = {
   issueCount: number
   /** 配下の期限超過かつ未完了の課題数。`issueCount` と同じく重複を除く。 */
   overdueCount: number
+  /**
+   * 配下の課題の進み具合。`issueCount` と同じく重複を除く。
+   *
+   * リリースで絞り込んでいるときの見出しに使う。完了した課題も数えるため、
+   * 完了した課題の行を出していなくても「完了 8 / 全 20」のように出せる。
+   * 同じリリースに子課題がある親課題は数えない（`countsTowardProgress`）ため、
+   * `issueCount` より少なくなることがある。
+   */
+  progress: ProgressStats
   /** 担当者別のときだけ入る。見出しにアイコンを出すために使う。 */
   assigneeId: number | null
+  /** リリース日別のときだけ入る（yyyy-MM-dd）。見出しに残り日数やマイルストーン名を出すために使う。 */
+  releaseDate: string | null
+}
+
+/** グルーピングの付帯条件。 */
+export type GroupOptions = {
+  /**
+   * リリース日別の軸に出す期限日。
+   *
+   * リリースで絞り込んでいるとき、取得した課題には選んでいない期限日のマイルストーンも
+   * 付いていることがある。そのまま束ねると、選んでいないリリースの見出しが一部の課題だけで
+   * 出来て、件数がそのリリースの全体であるかのように見えてしまう。未指定なら絞らない。
+   */
+  releaseDates?: readonly string[]
 }
 
 /**
@@ -175,10 +285,11 @@ const UNSET_KEY = '__unset__'
  *
  * プロジェクトは必ず 1 つ決まるため、この表には無い。
  */
-const UNSET_LABELS: Record<'assignee' | 'milestone' | 'category', string> = {
+const UNSET_LABELS: Record<'assignee' | 'milestone' | 'category' | 'release', string> = {
   assignee: '未割り当て',
   milestone: 'マイルストーンなし',
-  category: 'カテゴリなし'
+  category: 'カテゴリなし',
+  release: 'リリース日なし'
 }
 
 /** ある軸から見た、課題の所属先 1 つぶん。 */
@@ -186,41 +297,67 @@ type GroupSlot = {
   /** 同じ階層の中で一意な断片。 */
   key: string
   label: string
+  /** 並び順のキー。リリース日は表記（`12/9（水）`）ではなく日付の順に並べたいため、表記と分ける。 */
+  sortKey: string
   assigneeId: number | null
+  releaseDate: string | null
   /** 値が設定されていないことを表すグループかどうか。並び順で末尾へ送る。 */
   unset: boolean
+}
+
+function plainSlot(key: string, label: string, unset = false): GroupSlot {
+  return { key, label, sortKey: label, assigneeId: null, releaseDate: null, unset }
+}
+
+/** リリース日別の軸での所属先。 */
+function releaseSlots(issue: GanttIssue, options: GroupOptions): GroupSlot[] {
+  const allowed = options.releaseDates
+  const dates = allowed ? issue.releaseDates.filter((date) => allowed.includes(date)) : issue.releaseDates
+  if (dates.length === 0) {
+    return [plainSlot(UNSET_KEY, UNSET_LABELS.release, true)]
+  }
+  return dates.map((date) => ({
+    key: `r:${date}`,
+    label: `${formatReleaseDate(date)} リリース`,
+    sortKey: date,
+    assigneeId: null,
+    releaseDate: date,
+    unset: false
+  }))
 }
 
 /**
  * 1 つの軸について、課題が属するグループを返す。
  *
- * カテゴリとマイルストーンは 1 課題に複数付けられるため、複数返ることがある。
+ * カテゴリ・マイルストーン・リリース日は 1 課題に複数付けられるため、複数返ることがある。
  * その場合、課題はそれぞれのグループに重複して現れる。
  */
-function slotsOf(issue: GanttIssue, groupBy: GroupBy, projectNames: Record<number, string>): GroupSlot[] {
+function slotsOf(
+  issue: GanttIssue,
+  groupBy: GroupBy,
+  projectNames: Record<number, string>,
+  options: GroupOptions
+): GroupSlot[] {
   if (groupBy === 'assignee') {
     const { assigneeId } = issue
     if (assigneeId === null) {
-      return [{ key: UNSET_KEY, label: UNSET_LABELS.assignee, assigneeId: null, unset: true }]
+      return [plainSlot(UNSET_KEY, UNSET_LABELS.assignee, true)]
     }
-    return [{ key: `u${assigneeId}`, label: issue.assigneeName ?? UNSET_LABELS.assignee, assigneeId, unset: false }]
+    const label = issue.assigneeName ?? UNSET_LABELS.assignee
+    return [{ key: `u${assigneeId}`, label, sortKey: label, assigneeId, releaseDate: null, unset: false }]
   }
   if (groupBy === 'project') {
-    return [
-      {
-        key: `p${issue.projectId}`,
-        label: projectNames[issue.projectId] ?? issue.projectKey,
-        assigneeId: null,
-        unset: false
-      }
-    ]
+    return [plainSlot(`p${issue.projectId}`, projectNames[issue.projectId] ?? issue.projectKey)]
+  }
+  if (groupBy === 'release') {
+    return releaseSlots(issue, options)
   }
 
   const names = groupBy === 'milestone' ? issue.milestoneNames : issue.categoryNames
   if (names.length === 0) {
-    return [{ key: UNSET_KEY, label: UNSET_LABELS[groupBy], assigneeId: null, unset: true }]
+    return [plainSlot(UNSET_KEY, UNSET_LABELS[groupBy], true)]
   }
-  return names.map((name) => ({ key: `n:${name}`, label: name, assigneeId: null, unset: false }))
+  return names.map((name) => plainSlot(`n:${name}`, name))
 }
 
 /** グループキーで段の区切りに使う文字。 */
@@ -249,6 +386,7 @@ function escapeKeyPart(part: string): string {
 /** 組み立て途中のグループ。 */
 type Bucket = {
   group: GanttGroup
+  sortKey: string
   unset: boolean
   children: Map<string, Bucket>
   /** 配下に現れた課題 ID。複数の下位グループに属する課題を二重に数えないために持つ。 */
@@ -278,7 +416,46 @@ function compareBuckets(a: Bucket, b: Bucket): number {
   if (a.unset !== b.unset) {
     return a.unset ? 1 : -1
   }
-  return a.group.label.localeCompare(b.group.label, 'ja')
+  return a.sortKey.localeCompare(b.sortKey, 'ja')
+}
+
+/** 振り分けの間ずっと変わらない条件。 */
+type InsertContext = {
+  axes: GroupBy[]
+  today: string
+  projectNames: Record<number, string>
+  options: GroupOptions
+  /** `childReleaseIndex` の表。リリースで絞っていないときは空。 */
+  childReleases: Map<number, Set<string>>
+}
+
+/**
+ * 課題を見出しの進み具合に数えるか。同じリリースに子課題がある親課題は数えない。
+ *
+ * `scopeDate` は、上の段でリリース日別に分けていればその期限日。分けていなければ、
+ * 課題が属する選んだリリースのどれかに子課題があれば数えない。
+ */
+function countsTowardProgress(issue: GanttIssue, scopeDate: string | null, context: InsertContext): boolean {
+  const childDates = context.childReleases.get(issue.id)
+  if (!childDates) {
+    return true
+  }
+  if (scopeDate !== null) {
+    return !childDates.has(scopeDate)
+  }
+  const selected = context.options.releaseDates ?? []
+  return !issue.releaseDates.some((date) => selected.includes(date) && childDates.has(date))
+}
+
+/** グループの件数と進み具合に課題を 1 件数え足す。重複の除外は呼び出し側で行う。 */
+function countInto(group: GanttGroup, issue: GanttIssue, scopeDate: string | null, context: InsertContext): void {
+  group.issueCount += 1
+  if (isOverdue(issue, context.today)) {
+    group.overdueCount += 1
+  }
+  if (countsTowardProgress(issue, scopeDate, context)) {
+    countProgress(group.progress, issue, context.today)
+  }
 }
 
 /** 課題を 1 件、`depth` 段目以降のグループへ振り分ける。 */
@@ -287,15 +464,16 @@ function insert(
   parentKey: string,
   issue: GanttIssue,
   depth: number,
-  axes: GroupBy[],
-  today: string,
-  projectNames: Record<number, string>
+  context: InsertContext,
+  scopeDate: string | null
 ): void {
+  const { axes } = context
   const groupBy = axes[depth]
   const isLeaf = depth === axes.length - 1
 
-  for (const slot of slotsOf(issue, groupBy, projectNames)) {
+  for (const slot of slotsOf(issue, groupBy, context.projectNames, context.options)) {
     const key = `${parentKey}${KEY_SEPARATOR}${escapeKeyPart(slot.key)}`
+    const slotScope = slot.releaseDate ?? scopeDate
     let bucket = level.get(key)
     if (!bucket) {
       bucket = {
@@ -308,8 +486,11 @@ function insert(
           issues: [],
           issueCount: 0,
           overdueCount: 0,
-          assigneeId: slot.assigneeId
+          progress: emptyProgress(),
+          assigneeId: slot.assigneeId,
+          releaseDate: slot.releaseDate
         },
+        sortKey: slot.sortKey,
         unset: slot.unset,
         children: new Map(),
         seen: new Set()
@@ -321,17 +502,14 @@ function insert(
     // どちらの枝からも同じプロジェクトへ集まる場合など）。件数も行も一度だけ。
     if (!bucket.seen.has(issue.id)) {
       bucket.seen.add(issue.id)
-      bucket.group.issueCount += 1
-      if (isOverdue(issue, today)) {
-        bucket.group.overdueCount += 1
-      }
+      countInto(bucket.group, issue, slotScope, context)
       if (isLeaf) {
         bucket.group.issues.push(issue)
       }
     }
 
     if (!isLeaf) {
-      insert(bucket.children, key, issue, depth + 1, axes, today, projectNames)
+      insert(bucket.children, key, issue, depth + 1, context, slotScope)
     }
   }
 }
@@ -351,14 +529,15 @@ function finalize(level: Map<string, Bucket>): GanttGroup[] {
  * `groupBy` は大項目を先頭に並べた軸の列。`parseFilter`（`shared/filter.ts`）が
  * 1 つ以上・重複なし・上限段数以内に正してから渡すため、内容は検証しない。
  *
- * カテゴリとマイルストーンの軸では、複数の値を持つ課題はそれぞれのグループに
+ * カテゴリ・マイルストーン・リリース日の軸では、複数の値を持つ課題はそれぞれのグループに
  * 重複して現れる（Backlog の仕様上ありうるため）。
  */
 export function groupIssues(
   issues: GanttIssue[],
   groupBy: GroupBy[],
   today: string,
-  projectNames: Record<number, string> = {}
+  projectNames: Record<number, string> = {},
+  options: GroupOptions = {}
 ): GanttGroup[] {
   // 軸が空だと `insert` の再帰に終わりが無く、スタックを使い切って画面が
   // 真っ白になる。呼び出し側が 1 つ以上を保証する取り決めだが、ここで
@@ -367,8 +546,16 @@ export function groupIssues(
     return []
   }
   const roots = new Map<string, Bucket>()
+  const context: InsertContext = {
+    axes: groupBy,
+    today,
+    projectNames,
+    options,
+    // 親課題を外すのは、リリースの進み具合を数えるときだけ。
+    childReleases: options.releaseDates ? childReleaseIndex(issues) : new Map<number, Set<string>>()
+  }
   for (const issue of issues) {
-    insert(roots, '', issue, 0, groupBy, today, projectNames)
+    insert(roots, '', issue, 0, context, null)
   }
   return finalize(roots)
 }
@@ -555,6 +742,63 @@ export function holidayBands(scale: TimelineScale, zoom: Zoom, holidays: readonl
       left: xOf(dateKey, scale),
       width: scale.pxPerDay
     }))
+}
+
+/**
+ * リリース日の線。リリース日の終わり（翌日との境目）に引く。
+ *
+ * リリース当日の作業までが間に合う範囲なので、日の始まりではなく終わりに置く。
+ * 表示期間の外の日付は返さない。
+ */
+export function releaseMarks(scale: TimelineScale, dates: readonly string[]): TimelineTick[] {
+  return [...new Set(dates)]
+    .filter((date) => date >= scale.from && date <= scale.to)
+    .toSorted()
+    .map((date) => ({ key: date, label: formatReleaseDate(date), left: xOf(date, scale) + scale.pxPerDay, width: 0 }))
+}
+
+/**
+ * リリースで絞り込んでいるときの表示期間。
+ *
+ * リリースの課題は表示期間に関係なく行に出すため、期間を利用者の指定のままにすると、
+ * 期間の外の課題はバーが描けない。ブックマークした URL の期間は作った日のまま残るので、
+ * 時間が経つほど外れていく。そこで、今日・リリース日・リリースの課題のバーがすべて
+ * 入るよう、月の初めから月の終わりまでの範囲を組み立てる。
+ *
+ * 長すぎる場合は `MAX_RANGE_DAYS` に収まるよう、古い側を切り詰める（バーは端で切れる）。
+ */
+export function releaseTimelineRange(
+  issues: readonly GanttIssue[],
+  releaseDates: readonly string[],
+  today: string
+): { from: string; to: string } {
+  let min = today
+  let max = today
+  const widen = (date: string) => {
+    if (date < min) {
+      min = date
+    }
+    if (date > max) {
+      max = date
+    }
+  }
+  for (const date of releaseDates) {
+    widen(date)
+  }
+  for (const issue of issues) {
+    if (!issue.releaseDates.some((date) => releaseDates.includes(date))) {
+      continue
+    }
+    const bar = resolveBar(issue, today)
+    if (bar) {
+      widen(bar.start)
+      widen(bar.end)
+    }
+  }
+  const to = endOfMonth(max)
+  const earliest = addDays(to, -(MAX_RANGE_DAYS - 1))
+  const from = startOfMonth(min)
+  return { from: from < earliest ? earliest : from, to }
 }
 
 /** 土日の帯（日ズームのときのみ意味を持つ）。 */

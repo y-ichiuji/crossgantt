@@ -249,6 +249,65 @@ describe('projects / members / statuses', () => {
   })
 })
 
+describe('releases', () => {
+  const VERSIONS = [
+    { id: 501, projectId: 100, name: 'v0.9', releaseDueDate: '2026-08-31T00:00:00Z', archived: false },
+    { id: 502, projectId: 100, name: 'v0.8', releaseDueDate: '2026-08-20T00:00:00Z', archived: false },
+    { id: 503, projectId: 100, name: 'v1.0', releaseDueDate: '2026-09-30T00:00:00Z', archived: false }
+  ]
+
+  /** v0.9（8/31）にだけ、完了していない課題が残っている。 */
+  function respond(request: { url: string }) {
+    const url = new URL(request.url)
+    if (url.pathname.endsWith('/projects/100/versions')) {
+      return jsonResponse(VERSIONS)
+    }
+    if (url.pathname.endsWith('/issues/count')) {
+      return jsonResponse({ count: url.searchParams.getAll('milestoneId[]').includes('501') ? 2 : 0 })
+    }
+    return backlogResponse(request.url)
+  }
+
+  const countRequests = (stub: ReturnType<typeof createFetcherStub>) =>
+    stub.requests.filter((request) => request.url.includes('/issues/count'))
+
+  it('期限を過ぎて完了していない課題が残るリリースに印を付け、数えるのは過ぎたものだけ', () => {
+    const { context, stub } = loggedIn(respond)
+
+    const result = handleApiCall(context, 'releases', { projectIds: '100', today: '2026-09-10' })
+    expect(result).toMatchObject({
+      ok: true,
+      data: [
+        { dueDate: '2026-08-20', unfinished: false },
+        { dueDate: '2026-08-31', unfinished: true },
+        { dueDate: '2026-09-30', unfinished: false }
+      ]
+    })
+    expect(countRequests(stub)).toHaveLength(2)
+    // 完了していないステータスだけで数える。
+    expect(new URL(countRequests(stub)[0].url).searchParams.getAll('statusId[]')).toEqual(['1'])
+  })
+
+  it('今日が渡されなければ数えない', () => {
+    const { context, stub } = loggedIn(respond)
+
+    const result = handleApiCall(context, 'releases', { projectIds: '100' })
+    expect(result).toMatchObject({
+      ok: true,
+      data: [{ unfinished: false }, { unfinished: false }, { unfinished: false }]
+    })
+    expect(countRequests(stub)).toHaveLength(0)
+  })
+
+  it('数えた結果はキャッシュから返す', () => {
+    const { context, stub } = loggedIn(respond)
+
+    handleApiCall(context, 'releases', { projectIds: '100', today: '2026-09-10' })
+    handleApiCall(context, 'releases', { projectIds: '100', today: '2026-09-10' })
+    expect(countRequests(stub)).toHaveLength(2)
+  })
+})
+
 describe('issues', () => {
   it('プロジェクト未選択なら 400 を返す', () => {
     const { context } = loggedIn(() => jsonResponse([]))

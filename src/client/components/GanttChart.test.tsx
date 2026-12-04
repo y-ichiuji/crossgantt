@@ -514,3 +514,91 @@ describe('子課題の開閉', () => {
     expect(screen.getAllByRole('button', { name: /PJA-2 の子課題/u })).toHaveLength(1)
   })
 })
+
+describe('リリースで絞り込んでいるとき', () => {
+  const RELEASE = '2026-09-16'
+
+  function setupRelease(issues: GanttIssue[], filter: Partial<ViewFilter> = {}) {
+    render(
+      <GanttChart
+        issues={issues}
+        filter={{ ...FILTER, groupBy: ['release', 'assignee'], ...filter }}
+        today={TODAY}
+        projectNames={{ 100: 'PJA プロジェクトA' }}
+        holidays={[]}
+        loading={false}
+        releaseDates={[RELEASE]}
+        releaseMilestones={{ [RELEASE]: 'PJA v1.0' }}
+        releaseLines={[RELEASE, '2026-09-30']}
+      />
+    )
+  }
+
+  const OPEN = makeIssue({ id: 1, issueKey: 'PJA-1', releaseDates: [RELEASE] })
+  const CLOSED = makeIssue({ id: 3, issueKey: 'PJA-3', releaseDates: [RELEASE], isClosed: true, statusName: '完了' })
+  // 表示期間（9 月から 12 月）の外にあっても、リリースの課題なので行に出す。
+  const LATER = makeIssue({
+    id: 4,
+    issueKey: 'PJA-4',
+    releaseDates: [RELEASE],
+    startDate: '2027-02-01',
+    dueDate: '2027-02-10',
+    statusName: 'Review'
+  })
+
+  it('リリースの見出しに残り日数と進み具合を出す', () => {
+    setupRelease([OPEN, CLOSED, LATER])
+    const [releaseHeader] = screen.getAllByTestId('group-progress')
+    expect(within(releaseHeader).getByText('あと 6 日')).toBeDefined()
+    expect(within(releaseHeader).getByText('完了 1 / 全 3')).toBeDefined()
+    expect(within(releaseHeader).getByText('レビュー待ち 1')).toBeDefined()
+    expect(within(releaseHeader).getByText('PJA v1.0')).toBeDefined()
+    expect(screen.getByText('9/16（水） リリース')).toBeDefined()
+  })
+
+  it('表示期間の外の課題も行に出し、完了した課題は「完了を含む」まで行に出さない', () => {
+    setupRelease([OPEN, CLOSED, LATER])
+    expect(screen.getByText('PJA-4')).toBeDefined()
+    expect(screen.queryByText('PJA-3')).toBeNull()
+  })
+
+  it('「完了を含む」なら完了した課題の行も出す', () => {
+    setupRelease([OPEN, CLOSED], { includeClosed: true })
+    expect(screen.getByText('PJA-3')).toBeDefined()
+  })
+
+  it('レビュー待ちの課題に印を付ける', () => {
+    setupRelease([OPEN, LATER])
+    expect(screen.getAllByText('レビュー')).toHaveLength(1)
+  })
+
+  it('表示期間内のリリース日に線を引く', () => {
+    setupRelease([OPEN])
+    expect(screen.getAllByTestId('release-line')).toHaveLength(2)
+  })
+
+  it('リリースに課題が無ければ案内を出す', () => {
+    setupRelease([])
+    expect(screen.getByText('選んだリリースに課題がありません。')).toBeDefined()
+  })
+
+  it('完了した子課題は「完了を含む」まで親の下にも出さない', () => {
+    const closedChild = makeIssue({ ...CLOSED, id: 5, issueKey: 'PJA-5', parentIssueId: 1 })
+    setupRelease([OPEN, closedChild])
+    expect(screen.queryByRole('button', { name: /PJA-1 の子課題/u })).toBeNull()
+  })
+
+  it('「完了を含む」なら完了した子課題も親の下に開ける', () => {
+    const closedChild = makeIssue({ ...CLOSED, id: 5, issueKey: 'PJA-5', parentIssueId: 1 })
+    setupRelease([OPEN, closedChild], { includeClosed: true })
+    expect(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' })).toBeDefined()
+  })
+})
+
+describe('選んだリリースに当たる期限日が無いとき', () => {
+  it('表示期間ではなくリリースの選択を見直すよう案内する', () => {
+    setup([], { releases: ['next'] })
+    expect(screen.getByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
+  })
+})

@@ -1,0 +1,273 @@
+/*
+ * リリースのサマリー画面。上にリリースのカード、下に担当者ごとの表を置く。
+ *
+ * ガントと同じく、チャート領域の残りに合わせて縮め、ここだけをスクロールさせる。
+ */
+.summary {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.empty {
+  composes: panel from '../styles/controls.module.css';
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.emptyHint {
+  font-size: 12px;
+}
+
+/* 担当者で絞り込んだまま戻ってきたときの注意書き。全体の数字と読み違えないよう目立たせる。 */
+.filterNotice {
+  composes: panel from '../styles/controls.module.css';
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 12px;
+  border-color: var(--review);
+  background: var(--review-bg);
+}
+
+.filterClear {
+  composes: button from '../styles/controls.module.css';
+}
+
+/* 担当者の表に出す行が無いとき。 */
+.panelEmpty {
+  padding: 24px 12px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.card {
+  composes: panel from '../styles/controls.module.css';
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card:hover {
+  border-color: var(--border-strong);
+}
+
+/* 担当者の表が対象にしているリリース。 */
+.card[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.cardTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardDate {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cardDays {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cardDays[data-past='true'] {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.cardCount {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cardCount strong {
+  color: var(--text);
+  font-size: 20px;
+}
+
+.cardTotal {
+  margin-left: auto;
+}
+
+.cardBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cardMilestones {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.progressBar {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.progressFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.overdueBadge {
+  composes: badgeOverdue from '../styles/controls.module.css';
+}
+
+.reviewBadge {
+  composes: badgeReview from '../styles/controls.module.css';
+}
+
+.plainBadge {
+  composes: badge from '../styles/controls.module.css';
+  background: var(--surface-alt);
+  color: var(--text-muted);
+}
+
+.panel {
+  composes: panel from '../styles/controls.module.css';
+  flex: none;
+  min-width: 0;
+}
+
+.panelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panelTitle {
+  margin: 0;
+  font-size: 13px;
+}
+
+.panelHint {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.tableScroll {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--surface-alt);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table thead th {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.table th:first-child {
+  text-align: left;
+}
+
+.table tbody th {
+  font-weight: 400;
+}
+
+.table tbody tr:hover {
+  background: var(--surface-alt);
+}
+
+.table td[data-zero='true'] {
+  color: var(--text-muted);
+}
+
+.table tfoot th,
+.table tfoot td {
+  border-top: 1px solid var(--border-strong);
+  border-bottom: none;
+  font-weight: 600;
+}
+
+.who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 押せることが分かるよう、リンクと同じ見た目にする。 */
+.whoButton {
+  composes: who;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.whoButton:hover {
+  text-decoration: underline;
+}
+
+/* 残りの量を棒の長さで比べる。数字だけより、偏りが一目で分かる。 */
+.load {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loadTrack {
+  position: relative;
+  width: 120px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-alt);
+}
+
+.loadFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+}

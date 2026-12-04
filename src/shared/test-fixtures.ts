@@ -2,7 +2,7 @@
  * テスト用のダミーデータ。実装からは参照されない。
  */
 
-import type { GanttIssue, MemberSummary, ProjectSummary, StatusGroup } from './types'
+import type { GanttIssue, MemberSummary, ProjectSummary, ReleaseSummary, StatusGroup } from './types'
 
 /** テストで基準に使う「今日」。 */
 export const TODAY = '2026-09-10'
@@ -31,6 +31,7 @@ export function makeIssue(overrides: Partial<GanttIssue> = {}): GanttIssue {
     parentIssueId: null,
     milestoneNames: ['v1.0'],
     milestoneDueDate: null,
+    releaseDates: [],
     categoryNames: ['設計'],
     ...overrides
   }
@@ -44,6 +45,18 @@ export const PROJECTS: ProjectSummary[] = [
 export const MEMBERS: MemberSummary[] = [
   { id: 10, name: '山田太郎' },
   { id: 20, name: '佐藤花子' }
+]
+
+export const RELEASES: ReleaseSummary[] = [
+  { dueDate: '2026-09-16', milestones: [{ projectId: 100, name: 'v1.0' }], unfinished: false },
+  {
+    dueDate: '2026-09-30',
+    milestones: [
+      { projectId: 100, name: 'v1.1' },
+      { projectId: 200, name: '2026.09' }
+    ],
+    unfinished: false
+  }
 ]
 
 export const STATUSES: StatusGroup[] = [

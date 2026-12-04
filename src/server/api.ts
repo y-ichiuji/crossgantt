@@ -14,12 +14,14 @@
 import { diffDays, isDateKey } from '../shared/date'
 import { encodeNameList, MAX_RANGE_DAYS, parseBool, parseIdList, parseNameList } from '../shared/filter'
 import { MAX_ICONS_PER_CALL } from '../shared/icons'
+import { NEXT_RELEASE, parseReleaseTokens } from '../shared/release'
 import type {
   ApiEnvelope,
   Holiday,
   IssuesResponse,
   MemberSummary,
   ProjectSummary,
+  ReleaseSummary as Release,
   StatusGroup,
   Viewer
 } from '../shared/types'
@@ -29,7 +31,7 @@ import { clearSession, readSession, writeSession } from './auth/session'
 import type { SessionRecord, UserStore } from './auth/session'
 import type { BacklogStatus, BacklogUser, BacklogVersion } from './backlog/api-types'
 import { BacklogApiError, BacklogClient } from './backlog/client'
-import { fetchGanttIssues } from './backlog/issues'
+import { fetchGanttIssues, unfinishedReleaseDates } from './backlog/issues'
 import {
   fetchProjectMembers,
   fetchProjects,
@@ -37,8 +39,10 @@ import {
   fetchProjectVersions,
   groupStatuses,
   mergeMembers,
+  milestonesDueOn,
   milestonesDueWithin,
-  resolveStatusIds
+  resolveStatusIds,
+  summarizeReleases
 } from './backlog/masters'
 import type { JsonCache } from './cache'
 import { ApiFailure, badRequest, unauthorized } from './failure'
@@ -66,7 +70,7 @@ const ISSUES_TTL = 3 * 60
  * 原因が分かりにくい）。版をキーに混ぜて、古い内容は引かないようにする。
  * `GanttIssue` の形を変えたら必ずこの値を上げること。
  */
-const ISSUES_SCHEMA_VERSION = '3'
+const ISSUES_SCHEMA_VERSION = '4'
 
 /**
  * アイコン画像のキャッシュ秒数。
@@ -324,24 +328,68 @@ function cachedStatusGroups(ctx: ApiContext, authed: Authed, projectIds: number[
 }
 
 /**
- * 期限日が表示期間内にあるマイルストーンの ID を、キャッシュ経由で集める。
+ * マイルストーンの一覧を、キャッシュ経由で集める。
  *
  * 取れなかったプロジェクトの扱いは `settledLists` のとおりで、403 や 404 なら
- * そのプロジェクトの補いだけを諦める。マイルストーンの期限日の変更は、キャッシュが
+ * そのプロジェクトのぶんだけを諦める。マイルストーンの期限日の変更は、キャッシュが
  * 切れるまで（最大 `MASTER_TTL`）か「再読込」まで反映されない。
  */
-function cachedMilestoneIds(
-  ctx: ApiContext,
-  authed: Authed,
-  projectIds: number[],
-  range: { from: string; to: string },
-  bypass: boolean
-): number[] {
+function cachedVersions(ctx: ApiContext, authed: Authed, projectIds: number[], bypass: boolean): BacklogVersion[] {
   const lists = cachedPerProject<BacklogVersion>(ctx, 'versions', authed.scope, projectIds, bypass, (ids) =>
     fetchProjectVersions(authed.client, ids)
   )
-  const fetched = settledLists(ctx, lists, projectIds, 'マイルストーン情報')
-  return milestonesDueWithin(fetched.flat(), range.from, range.to)
+  return settledLists(ctx, lists, projectIds, 'マイルストーン情報').flat()
+}
+
+/**
+ * 期限を過ぎたリリースのうち、確かめる数の上限。新しいものから数える。
+ *
+ * リリースごとに件数の問い合わせが 1 回要る。アーカイブされずに残った古いマイルストーンが
+ * 多いと、そのぶん毎回の問い合わせが増えるため、遡るのはここまでにする。
+ */
+const MAX_PAST_RELEASES_CHECKED = 10
+
+/**
+ * 期限を過ぎて、完了していない課題が残っているリリースの期限日を、キャッシュ経由で集める。
+ *
+ * 課題のステータスで変わるため、課題と同じ短い時間だけ持つ。
+ */
+function cachedUnfinishedReleases(
+  ctx: ApiContext,
+  authed: Authed,
+  input: { projectIds: number[]; versions: BacklogVersion[]; releases: Release[]; today: string; bypass: boolean }
+): string[] {
+  const { projectIds, versions, releases, today, bypass } = input
+  const past = releases.filter((release) => release.dueDate < today).slice(-MAX_PAST_RELEASES_CHECKED)
+  if (past.length === 0) {
+    return []
+  }
+  return ctx.cache.withJson<string[]>(
+    'unfinished',
+    [authed.scope, projectIds.join(','), today, past.map((release) => release.dueDate).join(',')],
+    ISSUES_TTL,
+    bypass,
+    () => {
+      const openStatusIds = resolveStatusIds(cachedStatusGroups(ctx, authed, projectIds, bypass), [], false)
+      return unfinishedReleaseDates(
+        authed.client,
+        past.map((release) => ({
+          dueDate: release.dueDate,
+          milestoneIds: milestonesDueOn(versions, [release.dueDate])
+        })),
+        openStatusIds
+      )
+    }
+  )
+}
+
+/**
+ * リリースの指定を解釈する。
+ *
+ * クライアントは `next` を解決してから期限日だけを送る。期限日として読めない値は落とす。
+ */
+function parseReleaseDates(value: string | undefined): string[] {
+  return parseReleaseTokens(value?.split(',') ?? []).filter((token) => token !== NEXT_RELEASE)
 }
 
 /**
@@ -435,7 +483,11 @@ function handleIssues(ctx: ApiContext, params: ApiParams): IssuesResponse {
   const keyword = params.keyword?.trim() ?? ''
   const includeClosed = parseBool(params.closed, false)
   const includeNoDate = parseBool(params.nodate, false)
+  const releaseDates = parseReleaseDates(params.releases)
   const bypass = parseBool(params.refresh, false)
+  // リリースで絞るときは完了した課題も取得する。進み具合（完了 8 / 全 20）を出すためで、
+  // 完了した課題の行を出すかどうかはクライアントが「完了を含む」で決める。
+  const fetchClosed = includeClosed || releaseDates.length > 0
 
   const projects = accessibleProjects(ctx, authed, requestedProjectIds, bypass)
   if (projects.length === 0) {
@@ -452,31 +504,40 @@ function handleIssues(ctx: ApiContext, params: ApiParams): IssuesResponse {
     // 「`A,B` という 1 つのステータス」と「`A` と `B` の 2 つ」が同じキーへ畳まれ、
     // 別々の条件が同じキャッシュを引いてしまう。畳み方は共有層の規則に合わせる。
     encodeNameList(statusNames),
-    from,
-    to,
     keyword,
-    includeClosed ? '1' : '0',
-    includeNoDate ? '1' : '0'
+    // リリースで絞るときは期間と「完了を含む」「日付未設定を含む」が取得に効かない。
+    // キーに残すと、同じ内容が別々のキーに重複して入る。
+    ...(releaseDates.length > 0
+      ? [releaseDates.join(',')]
+      : [from, to, includeClosed ? '1' : '0', includeNoDate ? '1' : '0'])
   ]
 
   return ctx.cache.withJson<IssuesResponse>('issues', cacheKeyParts, ISSUES_TTL, bypass, () => {
     const client = authed.client
+    const empty = (): IssuesResponse => ({
+      issues: [],
+      truncated: false,
+      noDateTruncated: false,
+      requestCount: client.requestCount,
+      fetchedAt: new Date(ctx.now()).toISOString()
+    })
 
     // ステータス条件が不要な場合（完了も含めて全件対象）は、
     // ステータス一覧の取得そのものを省いてリクエスト数を減らす。
     let statusIds: number[] = []
-    if (!includeClosed || statusNames.length > 0) {
+    if (!fetchClosed || statusNames.length > 0) {
       const groups = cachedStatusGroups(ctx, authed, projectIds, bypass)
-      statusIds = resolveStatusIds(groups, statusNames, includeClosed)
+      statusIds = resolveStatusIds(groups, statusNames, fetchClosed)
       if (statusIds.length === 0) {
-        return {
-          issues: [],
-          truncated: false,
-          noDateTruncated: false,
-          requestCount: client.requestCount,
-          fetchedAt: new Date(ctx.now()).toISOString()
-        }
+        return empty()
       }
+    }
+
+    const versions = cachedVersions(ctx, authed, projectIds, bypass)
+    const releaseMilestoneIds = milestonesDueOn(versions, releaseDates)
+    // 選んだリリースに当たるマイルストーンが無い。条件を外して全件を引くことはしない。
+    if (releaseDates.length > 0 && releaseMilestoneIds.length === 0) {
+      return empty()
     }
 
     // プロジェクトキーは取得済みの一覧から渡す。渡さないと課題キーの
@@ -490,7 +551,9 @@ function handleIssues(ctx: ApiContext, params: ApiParams): IssuesResponse {
       to,
       keyword,
       includeNoDate,
-      milestoneIds: cachedMilestoneIds(ctx, authed, projectIds, { from, to }, bypass)
+      // リリースで絞るときは `releaseMilestoneIds` だけで問い合わせる。
+      milestoneIds: releaseMilestoneIds.length > 0 ? [] : milestonesDueWithin(versions, from, to),
+      releaseMilestoneIds
     })
 
     return {
@@ -584,6 +647,29 @@ const HANDLERS = new Map<string, ApiHandler>([
         projects.map((project) => project.id),
         bypass
       )
+    }
+  ],
+  [
+    'releases',
+    (ctx, params) => {
+      const authed = authenticate(ctx)
+      const bypass = parseBool(params.refresh, false)
+      const projectIds = accessibleProjects(ctx, authed, parseIdList(params.projectIds), bypass).map(
+        (project) => project.id
+      )
+      const versions = cachedVersions(ctx, authed, projectIds, bypass)
+      const releases = summarizeReleases(versions)
+      // 今日はクライアントが渡す。利用者のいる場所の日付で「期限を過ぎたか」を決めるため。
+      const today = params.today !== undefined && isDateKey(params.today) ? params.today : null
+      if (today === null) {
+        return releases
+      }
+      const unfinished = cachedUnfinishedReleases(ctx, authed, { projectIds, versions, releases, today, bypass })
+      // summarizeReleases が作ったばかりの値なので、そのまま書き換えてよい。
+      for (const release of releases) {
+        release.unfinished = unfinished.includes(release.dueDate)
+      }
+      return releases
     }
   ],
   ['issues', handleIssues],

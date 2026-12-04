@@ -60,6 +60,13 @@ export type FetchIssuesParams = {
    * マイルストーンの期限日で表示するため取得する。
    */
   milestoneIds: number[]
+  /**
+   * 選んだリリースに属するマイルストーンの ID。
+   *
+   * 空でなければリリースで絞り込む。表示期間と日付未設定の走査は使わず、これらの
+   * マイルストーンが付いた課題を日付に関係なくすべて取得する。
+   */
+  releaseMilestoneIds: number[]
 }
 
 export type FetchIssuesResult = {
@@ -75,8 +82,9 @@ export type FetchIssuesResult = {
  * - `dated`: 課題自身の日付が表示期間に重なるものを探す
  * - `milestone`: 期限日が表示期間内のマイルストーンで探す。課題自身の日付が無いものだけを採用する
  * - `noDate`: 日付条件なしで走査する。日付が未設定の課題だけを採用する
+ * - `release`: 選んだリリースのマイルストーンで探す。日付に関係なくすべて採用する
  */
-type QueryKind = 'dated' | 'milestone' | 'noDate'
+type QueryKind = 'dated' | 'milestone' | 'noDate' | 'release'
 
 /** 1 種類の検索条件。 */
 type IssueQuery = {
@@ -238,8 +246,32 @@ function relaxFilters(
   return { assigneeIds, statusIds, local }
 }
 
+/**
+ * リリースで絞り込むときの検索条件を組み立てる。
+ *
+ * マイルストーンはプロジェクトに属するため、プロジェクトの条件は付けない。
+ * `splitIds` は 1 件だけの組を検査しないので、条件を緩める基準には、いちばん長い
+ * マイルストーン ID 1 件を載せた URL を使う。`relaxFilters` はさらにプロジェクト ID を
+ * 1 件足して測るため、実際の問い合わせより長めに見積もることになり、上限は超えない。
+ */
+function planReleaseQueries(space: string, params: FetchIssuesParams): QueryPlan {
+  const longest = params.releaseMilestoneIds.reduce((a, b) => (a > b ? a : b))
+  const { assigneeIds, statusIds, local } = relaxFilters(space, params, [{ 'milestoneId[]': [longest] }])
+  const base = baseParams(params, assigneeIds, statusIds)
+  const fits = (milestoneIds: number[]) =>
+    queryUrlLength(space, { ...base, 'milestoneId[]': milestoneIds }) <= MAX_URL_LENGTH
+  const queries = splitIds(params.releaseMilestoneIds, fits).map((milestoneIds): IssueQuery => ({
+    params: { ...base, 'milestoneId[]': milestoneIds },
+    kind: 'release'
+  }))
+  return { queries, ...local }
+}
+
 /** 検索条件の一覧を組み立てる。 */
 function planQueries(space: string, params: FetchIssuesParams): QueryPlan {
+  if (params.releaseMilestoneIds.length > 0) {
+    return planReleaseQueries(space, params)
+  }
   const dateQueries = buildDateQueries(params.from, params.to)
   const { assigneeIds, statusIds, local } = relaxFilters(space, params, dateQueries)
   const base = baseParams(params, assigneeIds, statusIds)
@@ -344,6 +376,18 @@ function earliestReleaseDueDate(versions: BacklogVersion[]): string | null {
   return earliest
 }
 
+/** マイルストーンの期限日を、重複を除いて昇順に並べる。期限の無いものは除く。 */
+function releaseDatesOf(versions: BacklogVersion[]): string[] {
+  const dates = new Set<string>()
+  for (const version of versions) {
+    const due = parseBacklogDate(version.releaseDueDate)
+    if (due) {
+      dates.add(due)
+    }
+  }
+  return [...dates].toSorted()
+}
+
 /** Backlog の課題を描画用の形へ正規化する。 */
 export function normalizeIssue(space: string, projectKeys: Record<number, string>, issue: BacklogIssue): GanttIssue {
   const projectKey = projectKeys[issue.projectId] ?? issue.issueKey.replace(/-\d+$/u, '')
@@ -367,6 +411,7 @@ export function normalizeIssue(space: string, projectKeys: Record<number, string
     parentIssueId: issue.parentIssueId ?? null,
     milestoneNames: (issue.milestone ?? []).map((version) => version.name),
     milestoneDueDate: earliestReleaseDueDate(issue.milestone ?? []),
+    releaseDates: releaseDatesOf(issue.milestone ?? []),
     categoryNames: (issue.category ?? []).map((category) => category.name)
   }
 }
@@ -387,7 +432,7 @@ function keepsIssue(raw: BacklogIssue, kind: QueryKind, local: LocalFilters): bo
   // 日付条件なしのクエリは全課題を返してしまうため、日付未設定のものだけを採用する。
   // マイルストーンのクエリも同じ。課題自身に日付があれば、その日付で表示期間に
   // 重なるかが決まり、重なるものは日付のクエリが拾っている。
-  if (kind !== 'dated' && (raw.startDate || raw.dueDate)) {
+  if ((kind === 'milestone' || kind === 'noDate') && (raw.startDate || raw.dueDate)) {
     return false
   }
   if (local.assignees && !local.assignees.has(raw.assignee?.id ?? -1)) {
@@ -397,6 +442,42 @@ function keepsIssue(raw: BacklogIssue, kind: QueryKind, local: LocalFilters): bo
     return false
   }
   return true
+}
+
+/**
+ * 期限を過ぎたリリースのうち、完了していない課題が残っているものの期限日。昇順に並べる。
+ *
+ * 「次回」に、終わらないまま期限を過ぎたリリースも含めるために使う。リリースごとに
+ * `/issues/count` を 1 回ずつ問い合わせる。完了していないステータスの ID が多くて URL に
+ * 収まらないときは、ステータスを分けて数えて合計する（1 つの課題のステータスは 1 つなので、
+ * 分けて数えても重ならない）。
+ */
+export function unfinishedReleaseDates(
+  client: BacklogClient,
+  releases: { dueDate: string; milestoneIds: number[] }[],
+  openStatusIds: number[]
+): string[] {
+  const requests: BacklogRequest[] = []
+  const owners: string[] = []
+  for (const { dueDate, milestoneIds } of releases) {
+    const fits = (statusIds: number[]) =>
+      queryUrlLength(client.space, { 'milestoneId[]': milestoneIds, 'statusId[]': statusIds }) <= MAX_URL_LENGTH
+    for (const statusIds of splitIds(openStatusIds, fits)) {
+      requests.push({ path: '/issues/count', params: { 'milestoneId[]': milestoneIds, 'statusId[]': statusIds } })
+      owners.push(dueDate)
+    }
+  }
+  if (requests.length === 0) {
+    return []
+  }
+  const counts = client.getMany<BacklogCountResponse>(requests)
+  const dates = new Set<string>()
+  for (const [index, response] of counts.entries()) {
+    if (typeof response.count === 'number' && response.count > 0) {
+      dates.add(owners[index])
+    }
+  }
+  return [...dates].toSorted()
 }
 
 /**

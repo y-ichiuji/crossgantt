@@ -10,6 +10,7 @@ import {
   hasNoDate,
   holidayBands,
   isOverdue,
+  issuesToCount,
   minorTicks,
   monthTicks,
   FALLBACK_STATUS_COLOR,
@@ -17,7 +18,10 @@ import {
   projectColor,
   readableTextColor,
   relativeLuminance,
+  releaseMarks,
+  releaseTimelineRange,
   statusColor,
+  summarizeProgress,
   resolveBar,
   todayBand,
   weekendBands,
@@ -48,6 +52,7 @@ function makeIssue(overrides: Partial<GanttIssue> = {}): GanttIssue {
     parentIssueId: null,
     milestoneNames: [],
     milestoneDueDate: null,
+    releaseDates: [],
     categoryNames: [],
     ...overrides
   }
@@ -562,5 +567,143 @@ describe('groupIssues の担当者 ID', () => {
   it('プロジェクト別のときは null', () => {
     const groups = groupIssues([makeIssue()], ['project'], TODAY)
     expect(groups[0].assigneeId).toBeNull()
+  })
+})
+
+describe('リリース日別のグルーピング', () => {
+  const v10 = makeIssue({ id: 1, releaseDates: ['2026-09-30'] })
+  const v09 = makeIssue({ id: 2, releaseDates: ['2026-09-16'] })
+  const both = makeIssue({ id: 3, releaseDates: ['2026-09-16', '2026-09-30'] })
+  const none = makeIssue({ id: 4, releaseDates: [] })
+
+  it('表記ではなく日付の順に並べ、リリース日の無い課題は末尾にまとめる', () => {
+    // 「9/16」と「9/30」は表記の順でも並ぶが、「10/1」が来ると表記の順では崩れる。
+    const october = makeIssue({ id: 5, releaseDates: ['2026-10-01'] })
+    const groups = groupIssues([october, none, v10, v09], ['release'], TODAY)
+    expect(groups.map((group) => group.label)).toEqual([
+      '9/16（水） リリース',
+      '9/30（水） リリース',
+      '10/1（木） リリース',
+      'リリース日なし'
+    ])
+    expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16', '2026-09-30', '2026-10-01', null])
+  })
+
+  it('期限日の違うマイルストーンが付いた課題はそれぞれのリリースに出る', () => {
+    const groups = groupIssues([both], ['release'], TODAY)
+    expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16', '2026-09-30'])
+  })
+
+  it('絞り込んだリリースの見出しだけを作る', () => {
+    // 9/16 で絞ると、9/30 のマイルストーンも付いた課題が取得に含まれる。
+    // その課題のために 9/30 の見出しを作ると、9/30 の件数が一部だけになる。
+    const groups = groupIssues([v09, both], ['release'], TODAY, {}, { releaseDates: ['2026-09-16'] })
+    expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16'])
+    expect(groups[0].issues.map((issue) => issue.id)).toEqual([2, 3])
+  })
+})
+
+describe('グループの進み具合', () => {
+  it('完了した課題も数え、残り・レビュー待ち・遅延・予定時間は完了していない課題だけで数える', () => {
+    const issues = [
+      makeIssue({ id: 1, isClosed: true, estimatedHours: 5 }),
+      makeIssue({ id: 2, statusName: 'レビュー中', estimatedHours: 3 }),
+      makeIssue({ id: 3, dueDate: '2026-09-05', estimatedHours: null }),
+      makeIssue({ id: 4, estimatedHours: 2.5 })
+    ]
+    const [group] = groupIssues(issues, ['project'], TODAY)
+    expect(group.progress).toEqual({
+      total: 4,
+      closed: 1,
+      remaining: 3,
+      awaitingReview: 1,
+      overdue: 1,
+      estimatedHours: 5.5,
+      missingEstimates: 1
+    })
+  })
+
+  it('同じ課題が複数の下位グループに出ても上位では 1 件と数える', () => {
+    const issue = makeIssue({ releaseDates: ['2026-09-16', '2026-09-30'] })
+    const [group] = groupIssues([issue], ['assignee', 'release'], TODAY)
+    expect(group.children).toHaveLength(2)
+    expect(group.progress.total).toBe(1)
+  })
+
+  it('summarizeProgress も重複を 1 件と数える', () => {
+    const issue = makeIssue()
+    expect(summarizeProgress([issue, issue], TODAY).total).toBe(1)
+  })
+})
+
+describe('親課題と子課題の数え方', () => {
+  const SEP16 = '2026-09-16'
+  const SEP30 = '2026-09-30'
+  // 親は 9/16 と 9/30 の両方に入り、子は 9/16 にだけ入る。
+  const parent = makeIssue({ id: 1, releaseDates: [SEP16, SEP30], estimatedHours: 8 })
+  const child = makeIssue({ id: 2, parentIssueId: 1, releaseDates: [SEP16], estimatedHours: 3 })
+  const other = makeIssue({ id: 3, releaseDates: [SEP16], estimatedHours: 2 })
+
+  it('同じリリースに子課題がある親課題は数えない', () => {
+    expect(issuesToCount([parent, child, other], SEP16).map((issue) => issue.id)).toEqual([2, 3])
+  })
+
+  it('子課題が別のリリースにしか無ければ、親課題も数える', () => {
+    expect(issuesToCount([parent, child, other], SEP30).map((issue) => issue.id)).toEqual([1])
+  })
+
+  it('リリース日別の見出しでも、そのリリースに子課題がある親課題は数えない', () => {
+    const groups = groupIssues([parent, child, other], ['release'], TODAY, {}, { releaseDates: [SEP16, SEP30] })
+    const progressOf = (date: string) => groups.find((group) => group.releaseDate === date)?.progress
+    expect(progressOf(SEP16)).toMatchObject({ total: 2, estimatedHours: 5 })
+    expect(progressOf(SEP30)).toMatchObject({ total: 1, estimatedHours: 8 })
+    // 行には親課題も出す。数えないのは見出しの数字だけ。
+    expect(groups[0].issues.map((issue) => issue.id)).toEqual([1, 2, 3])
+  })
+
+  it('リリース日で分けていない見出しでも、選んだリリースに子課題がある親課題は数えない', () => {
+    const [group] = groupIssues([parent, child, other], ['project'], TODAY, {}, { releaseDates: [SEP16] })
+    expect(group.progress.total).toBe(2)
+  })
+
+  it('リリースで絞っていなければ、親課題もこれまでどおり数える', () => {
+    const [group] = groupIssues([parent, child, other], ['project'], TODAY)
+    expect(group.progress.total).toBe(3)
+  })
+})
+
+describe('releaseMarks', () => {
+  const scale = buildScale('2026-09-01', '2026-09-30', 'day')
+
+  it('リリース日の終わりに線を置き、表示期間の外と重複は除く', () => {
+    const marks = releaseMarks(scale, ['2026-09-16', '2026-08-31', '2026-09-16', '2026-10-01'])
+    expect(marks.map((mark) => mark.key)).toEqual(['2026-09-16'])
+    // 9/16 は 16 日目。その日の終わりなので、期間の始まりから 16 日ぶん右。
+    expect(marks[0].left).toBe(16 * scale.pxPerDay)
+  })
+})
+
+describe('releaseTimelineRange', () => {
+  const RELEASE = '2026-12-09'
+
+  it('今日・リリース日・リリースの課題のバーが入るよう、月の初めから月の終わりまでを返す', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: '2026-07-20', dueDate: '2026-08-10', releaseDates: [RELEASE] }),
+      // 別のリリースの課題は範囲に効かない。
+      makeIssue({ id: 2, startDate: '2025-01-01', dueDate: '2027-06-01', releaseDates: ['2027-06-30'] })
+    ]
+    expect(releaseTimelineRange(issues, [RELEASE], TODAY)).toEqual({ from: '2026-07-01', to: '2026-12-31' })
+  })
+
+  it('課題が無くても今日とリリース日は入れる', () => {
+    expect(releaseTimelineRange([], [RELEASE], TODAY)).toEqual({ from: '2026-09-01', to: '2026-12-31' })
+  })
+
+  it('長すぎるときは古い側を切り詰めて上限に収める', () => {
+    const issues = [makeIssue({ id: 1, startDate: '2010-01-01', dueDate: '2026-09-15', releaseDates: [RELEASE] })]
+    const { from, to } = releaseTimelineRange(issues, [RELEASE], TODAY)
+    expect(to).toBe('2026-12-31')
+    expect(from > '2010-01-01').toBe(true)
+    expect(buildScale(from, to, 'week').days).toBeLessThanOrEqual(366 * 5)
   })
 })

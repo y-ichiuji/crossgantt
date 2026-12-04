@@ -31,6 +31,13 @@ export type GanttIssue = {
    * 課題自身に開始日も期限日も無いときだけ、この日で表示する。
    */
   milestoneDueDate: string | null
+  /**
+   * 付いているマイルストーンの期限日（yyyy-MM-dd）を、重複を除いて昇順に並べたもの。
+   *
+   * プロジェクトをまたいで期限日が同じマイルストーンを 1 つの「リリース」として扱うため、
+   * リリースでの絞り込みとグルーピングはこの値で行う。期限の無いマイルストーンは含まない。
+   */
+  releaseDates: string[]
   categoryNames: string[]
 }
 
@@ -66,11 +73,36 @@ export type Viewer = {
   space: string
 }
 
-/** ガント行のグルーピング軸。 */
-export type GroupBy = 'assignee' | 'project' | 'milestone' | 'category'
+/**
+ * リリース 1 つぶん。期限日が同じマイルストーンをプロジェクトをまたいで束ねたもの。
+ */
+export type ReleaseSummary = {
+  /** yyyy-MM-dd */
+  dueDate: string
+  /** この日に期限を迎えるマイルストーン。プロジェクト ID → 名前の順に並ぶ。 */
+  milestones: { projectId: number; name: string }[]
+  /**
+   * 期限を過ぎたのに、完了していない課題が残っているか。
+   *
+   * 「次回」はこれが立ったリリースも含めて解決する。終わらないまま期限を過ぎたリリースこそ
+   * 朝会で共有したいのに、期限日だけで決めると次のリリースへ飛んで画面から消えるため。
+   * 期限が今日以降のものと、確かめる数の上限を超えた古いものは false。
+   */
+  unfinished: boolean
+}
+
+/**
+ * ガント行のグルーピング軸。
+ *
+ * `milestone` はマイルストーンの名前で、`release` はマイルストーンの期限日で束ねる。
+ */
+export type GroupBy = 'assignee' | 'project' | 'milestone' | 'category' | 'release'
 
 /** タイムラインのズームレベル。 */
 export type Zoom = 'day' | 'week' | 'month'
+
+/** 画面の表示形式。ガントチャートか、リリースごとの集計か。 */
+export type ViewMode = 'gantt' | 'summary'
 
 /** 表示条件。URL クエリパラメータと 1:1 で対応する。 */
 export type ViewFilter = {
@@ -92,6 +124,14 @@ export type ViewFilter = {
   zoom: Zoom
   includeClosed: boolean
   includeNoDate: boolean
+  /**
+   * 絞り込むリリース。`next`（今日以降で最も近いリリース）か、リリースの期限日（yyyy-MM-dd）。
+   *
+   * 空なら絞り込まない。`next` は表示するたびに選び直すため、同じ URL のまま
+   * 毎週の朝会で次のリリースを開ける。
+   */
+  releases: string[]
+  view: ViewMode
 }
 
 /**
@@ -103,7 +143,15 @@ export type ViewFilter = {
 export type IssuesQuery = Pick<
   ViewFilter,
   'projectIds' | 'assigneeIds' | 'statusNames' | 'from' | 'to' | 'keyword' | 'includeClosed' | 'includeNoDate'
->
+> & {
+  /**
+   * 絞り込むリリースの期限日（yyyy-MM-dd）。`next` は解決済み。
+   *
+   * 空でなければ、表示期間に関係なくこれらの日に期限を迎えるマイルストーンの課題を
+   * 完了したものも含めてすべて取得する。
+   */
+  releaseDates: string[]
+}
 
 /** /api/issues のレスポンス。 */
 export type IssuesResponse = {

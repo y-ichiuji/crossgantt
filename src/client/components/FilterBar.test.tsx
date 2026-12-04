@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { defaultFilter } from '../../shared/filter'
-import { MEMBERS, NOW, PROJECTS, STATUSES } from '../../shared/test-fixtures'
+import { MEMBERS, NOW, PROJECTS, RELEASES, STATUSES, TODAY } from '../../shared/test-fixtures'
 import { FilterBar } from './FilterBar'
 
 function setup(props: Partial<React.ComponentProps<typeof FilterBar>> = {}) {
@@ -15,6 +15,8 @@ function setup(props: Partial<React.ComponentProps<typeof FilterBar>> = {}) {
       projects={PROJECTS}
       members={MEMBERS}
       statuses={STATUSES}
+      releases={RELEASES}
+      today={TODAY}
       loading={false}
       {...props}
     />
@@ -149,6 +151,33 @@ describe('FilterBar', () => {
     setup({ loading: true })
     expect((screen.getByRole('button', { name: '担当者 すべて' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: 'ステータス 完了以外すべて' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('リリースで絞り込んでいる間は、効かない期間と「日付未設定を含む」を無効にする', () => {
+    setup({ filter: { ...defaultFilter(NOW), releases: ['next'] } })
+    expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('終了') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('日付未設定を含む') as HTMLInputElement).disabled).toBe(true)
+    // 「完了を含む」は行の出し方に効くので操作できる。
+    expect((screen.getByLabelText('完了を含む') as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('サマリーを表示している間は、ガントにしか効かない操作を無効にする', () => {
+    setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
+    const isDisabled = (element: Element) => element.matches(':disabled')
+    expect(isDisabled(screen.getByLabelText('開始'))).toBe(true)
+    expect(isDisabled(screen.getByLabelText('大項目'))).toBe(true)
+    expect(isDisabled(screen.getByRole('button', { name: '週' }))).toBe(true)
+    expect(isDisabled(screen.getByLabelText('完了を含む'))).toBe(true)
+    expect(isDisabled(screen.getByLabelText('日付未設定を含む'))).toBe(true)
+    // 数える対象を決める絞り込みと、表示の切り替えは操作できる。
+    expect(isDisabled(screen.getByRole('button', { name: 'ガント' }))).toBe(false)
+    expect(isDisabled(screen.getByLabelText('キーワード'))).toBe(false)
+  })
+
+  it('リリースで絞り込んでいなければ期間を操作できる', () => {
+    setup()
+    expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(false)
   })
 
   it('読み込み中でもプロジェクトは変更できる', () => {

@@ -196,3 +196,36 @@ describe('filterToQuery', () => {
     expect(parseFilter('keyword=a+b&from=2026-10-01&to=2026-11-30', NOW).keyword).toBe('a b')
   })
 })
+
+describe('リリースと表示形式', () => {
+  it('既定ではリリースで絞らず、ガントを表示し、どちらもクエリに書かない', () => {
+    const filter = defaultFilter(NOW)
+    expect(filter.releases).toEqual([])
+    expect(filter.view).toBe('gantt')
+    const query = filterToQuery(filter, NOW)
+    expect(query).not.toContain('release=')
+    expect(query).not.toContain('view=')
+  })
+
+  it('朝会用の URL を往復できる', () => {
+    const filter = {
+      ...defaultFilter(NOW),
+      releases: ['next', '2026-09-30'],
+      view: 'summary' as const,
+      groupBy: ['release' as const, 'assignee' as const]
+    }
+    const query = filterToQuery(filter, NOW)
+    expect(query).toContain('release=next,2026-09-30')
+    expect(query).toContain('group=release,assignee')
+    const restored = parseFilter(query, NOW)
+    expect(restored.releases).toEqual(['next', '2026-09-30'])
+    expect(restored.view).toBe('summary')
+    expect(restored.groupBy).toEqual(['release', 'assignee'])
+  })
+
+  it('解釈できないリリースと表示形式は既定へ戻す', () => {
+    const restored = parseFilter('release=latest,2026-02-30&view=table', NOW)
+    expect(restored.releases).toEqual([])
+    expect(restored.view).toBe('gantt')
+  })
+})
