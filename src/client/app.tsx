@@ -10,6 +10,7 @@ import {
   parseIdList,
   parseNameList
 } from '../shared/filter'
+import { releaseTimelineRange } from '../shared/gantt'
 import { describeMilestones, resolveReleaseDates } from '../shared/release'
 import type {
   GanttIssue,
@@ -118,6 +119,30 @@ function hasExplicitSelection(filter: ViewFilter): boolean {
     filter.releases.length > 0 ||
     filter.view !== base.view
   )
+}
+
+/**
+ * 課題の取得に渡す期間と「完了を含む」「日付未設定を含む」。
+ *
+ * リリースで絞るときは、これらは取得に効かない（完了した課題は常に取得し、行を
+ * 出すかは描画側で決める）。値を固定しておかないと、切り替えるたびに同じ内容を
+ * Backlog から取り直すことになる。期間はサーバーの検査を通すためだけに送るので、
+ * 今日 1 日にしておく。
+ */
+function fetchConditions(
+  filter: ViewFilter,
+  inRelease: boolean,
+  today: string
+): Pick<IssuesQuery, 'from' | 'to' | 'includeClosed' | 'includeNoDate'> {
+  if (inRelease) {
+    return { from: today, to: today, includeClosed: false, includeNoDate: false }
+  }
+  return { from: filter.from, to: filter.to, includeClosed: filter.includeClosed, includeNoDate: filter.includeNoDate }
+}
+
+/** 取得を打ち切ったときの案内。リリースで絞るときは期間を問わず取得するため、期間を狭めても縮まない。 */
+function truncatedHint(inRelease: boolean): string {
+  return inRelease ? 'リリースやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
 }
 
 export default function App() {
@@ -388,21 +413,18 @@ export default function App() {
 
   // 表示条件は変えるたびに保存し、次に開いたときの初期状態にする。
   // 復元より先に書くと既定値で上書きしてしまうため、復元の完了を待つ。
+  // アドレスバーの URL も同じ時機に書き換える。そのままブックマークすれば、
+  // 朝会のように毎回同じ条件で開きたい画面をいつでも開き直せる。キーワードの
+  // 入力 1 文字ごとに親フレームへ書き換えを送らないよう、保存と同じく間を置く。
   useEffect(() => {
     if (!viewer || !filterRestored) {
       return
     }
-    const timer = setTimeout(() => void saveFilterQuery(viewer.space, filterQuery), FILTER_SAVE_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [viewer, filterRestored, filterQuery])
-
-  // アドレスバーの URL も表示条件に合わせて書き換える。そのままブックマークすれば、
-  // 朝会のように毎回同じ条件で開きたい画面をいつでも開き直せる。
-  // 復元より先に書くと、復元前の既定値が URL に残るため、保存と同じく復元を待つ。
-  useEffect(() => {
-    if (viewer && filterRestored) {
+    const timer = setTimeout(() => {
+      void saveFilterQuery(viewer.space, filterQuery)
       replaceAddressQuery(filterQuery)
-    }
+    }, FILTER_SAVE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
   }, [viewer, filterRestored, filterQuery])
 
   // 依存配列をプリミティブだけで表現するため、配列は 1 つの文字列に畳む。
@@ -426,14 +448,22 @@ export default function App() {
     const ids = parseIdList(projectIdsKey)
     const run = async () => {
       try {
-        const [memberList, statusList, releaseList] = await Promise.all([
+        const [memberList, statusList] = await Promise.all([
           getMembers(ids, bypass, controller.signal),
-          getStatuses(ids, bypass, controller.signal),
-          getReleases(ids, bypass, controller.signal)
+          getStatuses(ids, bypass, controller.signal)
         ])
         setMembers(memberList)
         setStatuses(statusList)
-        setReleases(releaseList)
+      } catch (error: unknown) {
+        if (!isAbort(error)) {
+          reportError(error)
+        }
+      }
+    }
+    // リリースの一覧は別に取る。まとめて待つと、片方の失敗で取れた側まで捨てることになる。
+    const runReleases = async () => {
+      try {
+        setReleases(await getReleases(ids, bypass, controller.signal))
         setReleasesFor(projectIdsKey)
       } catch (error: unknown) {
         if (!isAbort(error)) {
@@ -445,30 +475,9 @@ export default function App() {
       }
     }
     void run()
+    void runReleases()
     return () => controller.abort()
   }, [viewer, projectIdsKey, reloadToken, reportError])
-
-  // --- 祝日 ---
-
-  useEffect(() => {
-    if (!viewer) {
-      setHolidays([])
-      return
-    }
-    const controller = new AbortController()
-    const run = async () => {
-      try {
-        setHolidays(await getHolidays(filter.from, filter.to, controller.signal))
-      } catch (error: unknown) {
-        // 祝日の背景が出ないだけなので、画面全体のエラーにはしない。
-        if (!isAbort(error)) {
-          setHolidays([])
-        }
-      }
-    }
-    void run()
-    return () => controller.abort()
-  }, [viewer, filter.from, filter.to])
 
   // --- キーワードのデバウンス ---
 
@@ -503,27 +512,35 @@ export default function App() {
   // 一覧を取り終えても「次回」に当たるリリースが無い。絞り込みを外して全件を出すことはしない。
   const releaseMissing = filter.releases.length > 0 && releasesKnown && releaseDates.length === 0
 
+  const inRelease = releaseDatesKey !== ''
+  const {
+    from: queryFrom,
+    to: queryTo,
+    includeClosed: queryClosed,
+    includeNoDate: queryNoDate
+  } = fetchConditions(filter, inRelease, today)
+
   const query = useMemo<IssuesQuery>(
     () => ({
       projectIds: parseIdList(projectIdsKey),
       assigneeIds: parseIdList(assigneeIdsKey),
       statusNames: parseNameList(statusNamesKey),
-      from: filter.from,
-      to: filter.to,
+      from: queryFrom,
+      to: queryTo,
       keyword: debouncedKeyword,
-      includeClosed: filter.includeClosed,
-      includeNoDate: filter.includeNoDate,
+      includeClosed: queryClosed,
+      includeNoDate: queryNoDate,
       releaseDates: releaseDatesKey === '' ? [] : releaseDatesKey.split(',')
     }),
     [
       projectIdsKey,
       assigneeIdsKey,
       statusNamesKey,
-      filter.from,
-      filter.to,
+      queryFrom,
+      queryTo,
       debouncedKeyword,
-      filter.includeClosed,
-      filter.includeNoDate,
+      queryClosed,
+      queryNoDate,
       releaseDatesKey
     ]
   )
@@ -588,6 +605,39 @@ export default function App() {
     return () => controller.abort()
   }, [viewer, query, reloadToken, reportError, releasePending, releaseMissing])
 
+  // リリースで絞るときは、表示期間の指定に代えて、リリースの課題がすべて入る範囲を描く。
+  // 期間はブックマークした URL に作った日のまま残るため、そのままだとバーが描けなくなっていく。
+  const timeline = useMemo(
+    () => (inRelease ? releaseTimelineRange(issues, releaseDates, today) : { from: filter.from, to: filter.to }),
+    [inRelease, issues, releaseDates, today, filter.from, filter.to]
+  )
+  const chartFilter = useMemo(
+    () => (inRelease ? { ...filter, from: timeline.from, to: timeline.to } : filter),
+    [inRelease, filter, timeline.from, timeline.to]
+  )
+
+  // --- 祝日 ---
+
+  useEffect(() => {
+    if (!viewer) {
+      setHolidays([])
+      return
+    }
+    const controller = new AbortController()
+    const run = async () => {
+      try {
+        setHolidays(await getHolidays(timeline.from, timeline.to, controller.signal))
+      } catch (error: unknown) {
+        // 祝日の背景が出ないだけなので、画面全体のエラーにはしない。
+        if (!isAbort(error)) {
+          setHolidays([])
+        }
+      }
+    }
+    void run()
+    return () => controller.abort()
+  }, [viewer, timeline.from, timeline.to])
+
   const handleReload = useCallback(() => {
     // アイコンはブラウザ側にも覚えてあるため、捨てないとサーバーだけ
     // 取り直して画面は古いままになる。
@@ -609,18 +659,30 @@ export default function App() {
   }, [projects, releases])
   const releaseLines = useMemo(() => releases.map((release) => release.dueDate), [releases])
 
-  // サマリーで担当者を選んだら、その担当者で絞ったガントへ移る。
-  const showAssigneeGantt = useCallback(
-    (assigneeId: number) => patchFilter({ assigneeIds: [assigneeId], view: 'gantt' }),
-    [patchFilter]
-  )
-
   const { hidden: filterHidden, handleScroll } = useHideOnScroll()
   const filterAreaRef = useRef<HTMLDivElement>(null)
   const handleChartScroll = useCallback(
     (position: ScrollPosition) => handleScroll(position, filterAreaRef.current?.offsetHeight ?? 0),
     [handleScroll]
   )
+
+  // サマリーで担当者を選んだら、その担当者で絞ったガントへ移る。
+  // 移った先は先頭から表示され、スクロールできない高さだと畳んだ絞り込みを
+  // 戻すきっかけが来ないため、先頭へ戻ったものとして表示に戻しておく。
+  const showAssigneeGantt = useCallback(
+    (assigneeId: number) => {
+      patchFilter({ assigneeIds: [assigneeId], view: 'gantt' })
+      handleScroll({ scrollTop: 0, scrollRange: 0 }, 0)
+    },
+    [patchFilter, handleScroll]
+  )
+
+  // サマリーに「担当者で絞り込み中」と出すための名前。一覧が届く前は ID で代える。
+  const assigneeFilterNames = useMemo(
+    () => filter.assigneeIds.map((id) => members.find((member) => member.id === id)?.name ?? `ID ${id}`),
+    [filter.assigneeIds, members]
+  )
+  const clearAssignees = useCallback(() => patchFilter({ assigneeIds: [] }), [patchFilter])
 
   if (!sessionChecked) {
     return <output className={styles.loading}>読み込み中…</output>
@@ -676,9 +738,7 @@ export default function App() {
       ) : null}
 
       {truncated ? (
-        <output className={styles.warning}>
-          件数が多いため一部のみ表示しています。期間やプロジェクトを絞り込んでください。
-        </output>
+        <output className={styles.warning}>件数が多いため一部のみ表示しています。{truncatedHint(inRelease)}</output>
       ) : null}
 
       {/*
@@ -707,15 +767,18 @@ export default function App() {
             issues={issues}
             releaseDates={releaseDates}
             noSelection={filter.releases.length === 0}
+            loading={loading}
             today={today}
             releaseMilestones={releaseMilestones}
             onSelectAssignee={showAssigneeGantt}
+            assigneeFilterNames={assigneeFilterNames}
+            onClearAssignees={clearAssignees}
             onScrollPosition={handleChartScroll}
           />
         ) : (
           <GanttChart
             issues={issues}
-            filter={filter}
+            filter={chartFilter}
             today={today}
             projectNames={projectNames}
             holidays={holidays}

@@ -18,6 +18,7 @@ import {
   startOfWeek,
   toTime
 } from './date'
+import { MAX_RANGE_DAYS } from './filter'
 import { formatReleaseDate, isReviewStatus } from './release'
 import type { GanttIssue, GroupBy, Holiday, Zoom } from './types'
 
@@ -685,6 +686,50 @@ export function releaseMarks(scale: TimelineScale, dates: readonly string[]): Ti
     .filter((date) => date >= scale.from && date <= scale.to)
     .toSorted()
     .map((date) => ({ key: date, label: formatReleaseDate(date), left: xOf(date, scale) + scale.pxPerDay, width: 0 }))
+}
+
+/**
+ * リリースで絞り込んでいるときの表示期間。
+ *
+ * リリースの課題は表示期間に関係なく行に出すため、期間を利用者の指定のままにすると、
+ * 期間の外の課題はバーが描けない。ブックマークした URL の期間は作った日のまま残るので、
+ * 時間が経つほど外れていく。そこで、今日・リリース日・リリースの課題のバーがすべて
+ * 入るよう、月の初めから月の終わりまでの範囲を組み立てる。
+ *
+ * 長すぎる場合は `MAX_RANGE_DAYS` に収まるよう、古い側を切り詰める（バーは端で切れる）。
+ */
+export function releaseTimelineRange(
+  issues: readonly GanttIssue[],
+  releaseDates: readonly string[],
+  today: string
+): { from: string; to: string } {
+  let min = today
+  let max = today
+  const widen = (date: string) => {
+    if (date < min) {
+      min = date
+    }
+    if (date > max) {
+      max = date
+    }
+  }
+  for (const date of releaseDates) {
+    widen(date)
+  }
+  for (const issue of issues) {
+    if (!issue.releaseDates.some((date) => releaseDates.includes(date))) {
+      continue
+    }
+    const bar = resolveBar(issue, today)
+    if (bar) {
+      widen(bar.start)
+      widen(bar.end)
+    }
+  }
+  const to = endOfMonth(max)
+  const earliest = addDays(to, -(MAX_RANGE_DAYS - 1))
+  const from = startOfMonth(min)
+  return { from: from < earliest ? earliest : from, to }
 }
 
 /** 土日の帯（日ズームのときのみ意味を持つ）。 */

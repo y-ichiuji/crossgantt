@@ -18,6 +18,7 @@ import {
   readableTextColor,
   relativeLuminance,
   releaseMarks,
+  releaseTimelineRange,
   statusColor,
   summarizeProgress,
   resolveBar,
@@ -642,5 +643,30 @@ describe('releaseMarks', () => {
     expect(marks.map((mark) => mark.key)).toEqual(['2026-09-16'])
     // 9/16 は 16 日目。その日の終わりなので、期間の始まりから 16 日ぶん右。
     expect(marks[0].left).toBe(16 * scale.pxPerDay)
+  })
+})
+
+describe('releaseTimelineRange', () => {
+  const RELEASE = '2026-12-09'
+
+  it('今日・リリース日・リリースの課題のバーが入るよう、月の初めから月の終わりまでを返す', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: '2026-07-20', dueDate: '2026-08-10', releaseDates: [RELEASE] }),
+      // 別のリリースの課題は範囲に効かない。
+      makeIssue({ id: 2, startDate: '2025-01-01', dueDate: '2027-06-01', releaseDates: ['2027-06-30'] })
+    ]
+    expect(releaseTimelineRange(issues, [RELEASE], TODAY)).toEqual({ from: '2026-07-01', to: '2026-12-31' })
+  })
+
+  it('課題が無くても今日とリリース日は入れる', () => {
+    expect(releaseTimelineRange([], [RELEASE], TODAY)).toEqual({ from: '2026-09-01', to: '2026-12-31' })
+  })
+
+  it('長すぎるときは古い側を切り詰めて上限に収める', () => {
+    const issues = [makeIssue({ id: 1, startDate: '2010-01-01', dueDate: '2026-09-15', releaseDates: [RELEASE] })]
+    const { from, to } = releaseTimelineRange(issues, [RELEASE], TODAY)
+    expect(to).toBe('2026-12-31')
+    expect(from > '2010-01-01').toBe(true)
+    expect(buildScale(from, to, 'week').days).toBeLessThanOrEqual(366 * 5)
   })
 })

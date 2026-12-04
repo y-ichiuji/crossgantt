@@ -101,6 +101,10 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
 
 /** 表示条件を操作するツールバー。 */
 export function FilterBar({ filter, onChange, projects, members, statuses, releases, today, loading, actions }: Props) {
+  // リリースで絞るときは、期間に関係なくリリースの課題を取得し、目盛りもそれに合わせて
+  // 広げる。期間と「日付未設定を含む」は効かないため、触れないようにして誤解を防ぐ。
+  const rangeLocked = filter.releases.length > 0
+  const rangeLockedHint = rangeLocked ? 'リリースで絞り込んでいる間は、期間に関係なく表示します' : undefined
   return (
     <div className={styles.bar}>
       <fieldset className={styles.zoomField}>
@@ -173,6 +177,8 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
           className={styles.input}
           value={filter.from}
           onChange={(event) => onChange({ from: event.target.value })}
+          disabled={rangeLocked}
+          title={rangeLockedHint}
         />
       </label>
 
@@ -183,6 +189,8 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
           className={styles.input}
           value={filter.to}
           onChange={(event) => onChange({ to: event.target.value })}
+          disabled={rangeLocked}
+          title={rangeLockedHint}
         />
       </label>
 
@@ -253,11 +261,12 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
         <span>完了を含む</span>
       </label>
 
-      <label className={styles.checkbox}>
+      <label className={styles.checkbox} title={rangeLockedHint}>
         <input
           type="checkbox"
           checked={filter.includeNoDate}
           onChange={(event) => onChange({ includeNoDate: event.target.checked })}
+          disabled={rangeLocked}
         />
         <span>日付未設定を含む</span>
       </label>

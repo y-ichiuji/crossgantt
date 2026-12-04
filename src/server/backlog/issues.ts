@@ -250,11 +250,13 @@ function relaxFilters(
  * リリースで絞り込むときの検索条件を組み立てる。
  *
  * マイルストーンはプロジェクトに属するため、プロジェクトの条件は付けない。
- * 条件を緩める基準には日付の条件を足さない URL を使う。マイルストーン ID は
- * プロジェクト ID と同じ桁の正の整数なので、`relaxFilters` の見積もりがそのまま通じる。
+ * `splitIds` は 1 件だけの組を検査しないので、条件を緩める基準には、いちばん長い
+ * マイルストーン ID 1 件を載せた URL を使う。`relaxFilters` はさらにプロジェクト ID を
+ * 1 件足して測るため、実際の問い合わせより長めに見積もることになり、上限は超えない。
  */
 function planReleaseQueries(space: string, params: FetchIssuesParams): QueryPlan {
-  const { assigneeIds, statusIds, local } = relaxFilters(space, params, [{}])
+  const longest = params.releaseMilestoneIds.reduce((a, b) => (a > b ? a : b))
+  const { assigneeIds, statusIds, local } = relaxFilters(space, params, [{ 'milestoneId[]': [longest] }])
   const base = baseParams(params, assigneeIds, statusIds)
   const fits = (milestoneIds: number[]) =>
     queryUrlLength(space, { ...base, 'milestoneId[]': milestoneIds }) <= MAX_URL_LENGTH

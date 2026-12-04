@@ -116,8 +116,12 @@ export function GanttChart({
     () => new Map(filter.zoom === 'day' ? releaseMarkList.map((mark) => [mark.key, `${mark.label} リリース`]) : []),
     [releaseMarkList, filter.zoom]
   )
-  // 子課題は表示期間で絞る前の、取得済みの全課題から引く。
-  const childIndex = useMemo(() => buildChildIndex(issues), [issues])
+  // 子課題は表示期間で絞る前の、取得済みの全課題から引く。完了した課題を行に
+  // 出さないときは、子課題からも除く。
+  const childIndex = useMemo(
+    () => buildChildIndex(showClosed ? issues : issues.filter((issue) => !issue.isClosed)),
+    [issues, showClosed]
+  )
 
   const majors = useMemo(() => monthTicks(scale), [scale])
   const minors = useMemo(() => minorTicks(scale, filter.zoom), [scale, filter.zoom])
@@ -136,20 +140,7 @@ export function GanttChart({
   const hideTooltip = () => setTooltip(null)
 
   if (dated.length === 0 && undated.length === 0) {
-    return releaseMode ? (
-      <div className={styles.empty}>
-        <p>選んだリリースに課題がありません。</p>
-        <p className={styles.emptyHint}>担当者・ステータス・キーワードの条件を見直してください。</p>
-      </div>
-    ) : (
-      <div className={styles.empty}>
-        <p>表示できる課題がありません。</p>
-        <p className={styles.emptyHint}>
-          プロジェクトの選択、表示期間、ステータスの条件を見直してください。日付が設定されていない課題は
-          「日付未設定を含む」を有効にすると一覧に表示されます。
-        </p>
-      </div>
-    )
+    return <EmptyState releaseMode={releaseMode} releaseSelected={filter.releases.length > 0} />
   }
 
   return (
@@ -301,6 +292,38 @@ type RowProps = {
   onToggleChildren: (rowKey: string) => void
   onShowTooltip: (issue: GanttIssue, event: { clientX: number; clientY: number }) => void
   onHideTooltip: () => void
+}
+
+/** 行が 1 つも無いときの案内。何で絞っているかによって、見直すべき条件が違う。 */
+function EmptyState({ releaseMode, releaseSelected }: { releaseMode: boolean; releaseSelected: boolean }) {
+  if (releaseMode) {
+    return (
+      <div className={styles.empty}>
+        <p>選んだリリースに課題がありません。</p>
+        <p className={styles.emptyHint}>担当者・ステータス・キーワードの条件を見直してください。</p>
+      </div>
+    )
+  }
+  // リリースを選んでいるのに当たる期限日が無い。ふだんの案内（期間や日付未設定）は当てはまらない。
+  if (releaseSelected) {
+    return (
+      <div className={styles.empty}>
+        <p>選んだリリースに当たるマイルストーンがありません。</p>
+        <p className={styles.emptyHint}>
+          「次回」は今日以降に期限を迎えるマイルストーンです。プロジェクトやリリースの選択を見直してください。
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className={styles.empty}>
+      <p>表示できる課題がありません。</p>
+      <p className={styles.emptyHint}>
+        プロジェクトの選択、表示期間、ステータスの条件を見直してください。日付が設定されていない課題は
+        「日付未設定を含む」を有効にすると一覧に表示されます。
+      </p>
+    </div>
+  )
 }
 
 /**

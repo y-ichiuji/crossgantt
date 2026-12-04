@@ -461,12 +461,12 @@ function handleIssues(ctx: ApiContext, params: ApiParams): IssuesResponse {
     // 「`A,B` という 1 つのステータス」と「`A` と `B` の 2 つ」が同じキーへ畳まれ、
     // 別々の条件が同じキャッシュを引いてしまう。畳み方は共有層の規則に合わせる。
     encodeNameList(statusNames),
-    from,
-    to,
     keyword,
-    includeClosed ? '1' : '0',
-    includeNoDate ? '1' : '0',
-    releaseDates.join(',')
+    // リリースで絞るときは期間と「完了を含む」「日付未設定を含む」が取得に効かない。
+    // キーに残すと、同じ内容が別々のキーに重複して入る。
+    ...(releaseDates.length > 0
+      ? [releaseDates.join(',')]
+      : [from, to, includeClosed ? '1' : '0', includeNoDate ? '1' : '0'])
   ]
 
   return ctx.cache.withJson<IssuesResponse>('issues', cacheKeyParts, ISSUES_TTL, bypass, () => {
@@ -508,7 +508,8 @@ function handleIssues(ctx: ApiContext, params: ApiParams): IssuesResponse {
       to,
       keyword,
       includeNoDate,
-      milestoneIds: milestonesDueWithin(versions, from, to),
+      // リリースで絞るときは `releaseMilestoneIds` だけで問い合わせる。
+      milestoneIds: releaseMilestoneIds.length > 0 ? [] : milestonesDueWithin(versions, from, to),
       releaseMilestoneIds
     })
 

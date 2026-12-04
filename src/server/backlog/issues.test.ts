@@ -418,6 +418,32 @@ describe('fetchGanttIssues', () => {
     expect(stub.requests).toHaveLength(0)
   })
 
+  it('リリースで絞るときは、いちばん長いマイルストーン ID を基準に URL に収まるかを判定する', () => {
+    // マイルストーンの問い合わせは `milestoneId[]` を載せる。キー名がプロジェクトより長く、
+    // ID の桁も多くなりうるため、プロジェクト ID で見積もると単独の組が上限を超える。
+    const respond = (url: URL) => (url.pathname.endsWith('/issues/count') ? { count: 1 } : [])
+    const longMilestoneId = 999_999_999
+
+    const probe = createClient(respond)
+    fetchGanttIssues(
+      probe.client,
+      {},
+      params({ projectIds: [1], keyword: 'a', releaseMilestoneIds: [longMilestoneId] })
+    )
+    const longest = Math.max(
+      ...probe.stub.requests.filter((request) => !request.url.includes('/count')).map((request) => request.url.length)
+    )
+
+    const { stub, client } = createClient(respond)
+    // マイルストーン 1 件の問い合わせなら 1 文字だけ超えるキーワード。
+    const keyword = 'a'.repeat(1 + MAX_URL_LENGTH + 1 - longest)
+
+    expect(() =>
+      fetchGanttIssues(client, {}, params({ projectIds: [1], keyword, releaseMilestoneIds: [1, longMilestoneId] }))
+    ).toThrow(expect.objectContaining({ name: 'ApiFailure', status: 400 }))
+    expect(stub.requests).toHaveLength(0)
+  })
+
   it('分けて問い合わせても課題は ID でマージする', () => {
     const { client } = createClient((url) => {
       if (url.pathname.endsWith('/issues/count')) {

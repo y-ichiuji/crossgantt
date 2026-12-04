@@ -514,12 +514,67 @@ describe('リリースでの絞り込み', () => {
     expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
   })
 
+  it('リリースで絞っているときは、URL の期間ではなくリリースの課題が入る範囲を描く', async () => {
+    // 作った日の期間（2026 年 1〜3 月）のまま残ったブックマークを開いた状況。
+    installBootstrap({
+      webAppUrl: WEB_APP_URL,
+      query: 'projects=100&release=next&from=2026-01-01&to=2026-03-31'
+    })
+    install((call) =>
+      call.name === 'issues'
+        ? ok({
+            issues: [makeIssue({ releaseDates: ['2026-09-16'] })],
+            truncated: false,
+            noDateTruncated: false,
+            requestCount: 1,
+            fetchedAt: new Date().toISOString()
+          })
+        : defaultResponder(true)(call)
+    )
+
+    render(<App />)
+    // 今日（9 月）と次回のリリース日（9/16）が入るので、9 月の見出しが出る。
+    expect(await screen.findByText('2026年9月')).toBeDefined()
+    expect(screen.queryByText('2026年1月')).toBeNull()
+    await waitFor(() => {
+      expect(callsTo('holidays').at(-1)?.params.from).toBe('2026-09-01')
+    })
+  })
+
+  it('リリースで絞っているときは「完了を含む」を切り替えても取り直さない', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    await user.click(screen.getByRole('checkbox', { name: '完了を含む' }))
+    // 完了した課題は常に取得しているので、行の出し方が変わるだけで取得は要らない。
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    expect(callsTo('issues')).toHaveLength(1)
+  })
+
+  it('ステータスの取得に失敗しても、届いたリリースの一覧で「次回」を解決する', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next' })
+    install((call) => (call.name === 'statuses' ? failure(503, '一時的な失敗') : defaultResponder(true)(call)))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
+  })
+
   it('次回に当たるリリースが無ければ、課題を取りに行かない', async () => {
     installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
     install((call) => (call.name === 'releases' ? ok([]) : defaultResponder(true)(call)))
 
     render(<App />)
-    expect(await screen.findByText('今日以降に期限を迎えるリリースがありません。')).toBeDefined()
+    expect(await screen.findByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
     expect(callsTo('issues')).toHaveLength(0)
   })
 

@@ -23,6 +23,32 @@
   font-size: 12px;
 }
 
+/* 担当者で絞り込んだまま戻ってきたときの注意書き。全体の数字と読み違えないよう目立たせる。 */
+.filterNotice {
+  composes: panel from '../styles/controls.module.css';
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 12px;
+  border-color: var(--review);
+  background: var(--review-bg);
+}
+
+.filterClear {
+  composes: button from '../styles/controls.module.css';
+}
+
+/* 担当者の表に出す行が無いとき。 */
+.panelEmpty {
+  padding: 24px 12px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));

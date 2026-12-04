@@ -153,6 +153,20 @@ describe('FilterBar', () => {
     expect((screen.getByRole('button', { name: 'ステータス 完了以外すべて' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('リリースで絞り込んでいる間は、効かない期間と「日付未設定を含む」を無効にする', () => {
+    setup({ filter: { ...defaultFilter(NOW), releases: ['next'] } })
+    expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('終了') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('日付未設定を含む') as HTMLInputElement).disabled).toBe(true)
+    // 「完了を含む」は行の出し方に効くので操作できる。
+    expect((screen.getByLabelText('完了を含む') as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('リリースで絞り込んでいなければ期間を操作できる', () => {
+    setup()
+    expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(false)
+  })
+
   it('読み込み中でもプロジェクトは変更できる', () => {
     setup({ loading: true })
     expect((screen.getByRole('button', { name: 'プロジェクト 未選択' }) as HTMLButtonElement).disabled).toBe(false)

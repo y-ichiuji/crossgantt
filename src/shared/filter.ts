@@ -226,6 +226,15 @@ function parseQuery(query: string): Map<string, string> {
   return values
 }
 
+/** クエリ文字列をキーと復号済みの値へ分解する。分解の規則は `parseQuery` と同じ。 */
+export function decodeQuery(query: string): Map<string, string> {
+  const decoded = new Map<string, string>()
+  for (const [key, value] of parseQuery(query)) {
+    decoded.set(key, decodeComponent(value))
+  }
+  return decoded
+}
+
 /** `1` / `true` を真として解釈する。未指定なら fallback。 */
 export function parseBool(value: string | null | undefined, fallback: boolean): boolean {
   if (value === null || value === undefined) {

@@ -581,4 +581,24 @@ describe('リリースで絞り込んでいるとき', () => {
     setupRelease([])
     expect(screen.getByText('選んだリリースに課題がありません。')).toBeDefined()
   })
+
+  it('完了した子課題は「完了を含む」まで親の下にも出さない', () => {
+    const closedChild = makeIssue({ ...CLOSED, id: 5, issueKey: 'PJA-5', parentIssueId: 1 })
+    setupRelease([OPEN, closedChild])
+    expect(screen.queryByRole('button', { name: /PJA-1 の子課題/u })).toBeNull()
+  })
+
+  it('「完了を含む」なら完了した子課題も親の下に開ける', () => {
+    const closedChild = makeIssue({ ...CLOSED, id: 5, issueKey: 'PJA-5', parentIssueId: 1 })
+    setupRelease([OPEN, closedChild], { includeClosed: true })
+    expect(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' })).toBeDefined()
+  })
+})
+
+describe('選んだリリースに当たる期限日が無いとき', () => {
+  it('表示期間ではなくリリースの選択を見直すよう案内する', () => {
+    setup([], { releases: ['next'] })
+    expect(screen.getByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
+  })
 })

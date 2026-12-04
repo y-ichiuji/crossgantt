@@ -7,6 +7,8 @@
  * そのままブックマークや共有に使え、開くと `doGet` が同じクエリを受け取る。
  */
 
+import { decodeQuery } from '../shared/filter'
+
 /** `google.script.history` の形。使うのは `replace` だけ。 */
 type ScriptHistory = {
   replace: (state: unknown, params: Record<string, string>) => void
@@ -23,32 +25,14 @@ function scriptHistory(): ScriptHistory | null {
   return (window as unknown as HistoryCarrier).google?.script?.history ?? null
 }
 
-/** 壊れた百分率記法でも例外にしない `decodeURIComponent`。 */
-function decodeComponent(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
 /**
  * `filterToQuery` が組み立てたクエリ文字列を、キーと復号済みの値の組へ戻す。
  *
  * `google.script.history.replace` は値を自分で符号化するため、符号化したまま
- * 渡すと二重に符号化される。
+ * 渡すと二重に符号化される。分解の規則は表示条件の解釈（`parseFilter`）と揃える。
  */
 export function queryToParams(query: string): Record<string, string> {
-  const params: Record<string, string> = {}
-  for (const part of query.split('&')) {
-    if (part === '') {
-      continue
-    }
-    const separator = part.indexOf('=')
-    const key = decodeComponent(separator === -1 ? part : part.slice(0, separator))
-    params[key] = separator === -1 ? '' : decodeComponent(part.slice(separator + 1))
-  }
-  return params
+  return Object.fromEntries(decodeQuery(query))
 }
 
 /**

@@ -25,9 +25,12 @@ function setup(props: Partial<React.ComponentProps<typeof ReleaseSummary>> = {})
       issues={ISSUES}
       releaseDates={[SEP16, SEP30]}
       noSelection={false}
+      loading={false}
       today={TODAY}
       releaseMilestones={{ [SEP16]: 'PJA v1.0' }}
       onSelectAssignee={onSelectAssignee}
+      assigneeFilterNames={[]}
+      onClearAssignees={() => undefined}
       {...props}
     />
   )
@@ -78,6 +81,30 @@ describe('ReleaseSummary', () => {
 
   it('次回に当たるリリースが無ければそう伝える', () => {
     setup({ releaseDates: [], noSelection: false })
-    expect(screen.getByText('今日以降に期限を迎えるリリースがありません。')).toBeDefined()
+    expect(screen.getByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
+  })
+
+  it('担当者で絞り込んでいれば、そのことと解除の手段を出す', async () => {
+    const onClearAssignees = vi.fn()
+    const { user } = setup({ assigneeFilterNames: ['山田太郎'], onClearAssignees })
+    expect(screen.getByText(/担当者で絞り込み中/u)).toBeDefined()
+    await user.click(screen.getByRole('button', { name: '解除' }))
+    expect(onClearAssignees).toHaveBeenCalled()
+  })
+
+  it('担当者で絞り込んでいなければ注意書きを出さない', () => {
+    setup()
+    expect(screen.queryByText(/担当者で絞り込み中/u)).toBeNull()
+  })
+
+  it('リリースの一覧を取得している間は「無い」と言わない', () => {
+    setup({ releaseDates: [], noSelection: false, loading: true })
+    expect(screen.queryByText('選んだリリースに当たるマイルストーンがありません。')).toBeNull()
+  })
+
+  it('リリースに課題が 1 件も無ければ、空の表ではなく理由を出す', () => {
+    setup({ issues: [] })
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.getByText(/このリリースに当たる課題がありません/u)).toBeDefined()
   })
 })
