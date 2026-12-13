@@ -612,7 +612,7 @@ describe('リリースでの絞り込み', () => {
     await waitFor(() => {
       expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10')
     })
-    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
   })
 
   it('サマリーで選んだリリースは、ガントへ移って戻ってきても保つ', async () => {
@@ -631,29 +631,73 @@ describe('リリースでの絞り込み', () => {
     const user = userEvent.setup()
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: /9\/30（水）/u }))
+    await user.click(await screen.findByRole('button', { name: /2026\/9\/30（水）/u }))
     await user.click(await screen.findByRole('button', { name: /山田太郎/u }))
     await user.click(screen.getByRole('button', { name: 'サマリー' }))
 
-    expect(await screen.findByRole('heading', { name: '9/30（水） リリースの担当者ごとの量' })).toBeDefined()
+    expect(await screen.findByRole('heading', { name: '2026/9/30（水） リリースの担当者ごとの量' })).toBeDefined()
   })
 
-  it('サマリーでリリースを選んでいなければ課題を取りに行かず、ガントへ移ったら取る', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary' })
+  it('サマリーでリリースを選んでいなければ、期間で完了した課題も含めて取得して集計する', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary&from=2026-09-01&to=2026-09-30' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    expect(await screen.findByRole('button', { name: /2026\/9\/1（火） 〜 2026\/9\/30（水）/u })).toBeDefined()
+    expect(callsTo('issues').at(-1)?.params).toMatchObject({ from: '2026-09-01', to: '2026-09-30', closed: '1' })
+  })
+
+  it('サマリーは担当者・ステータス・キーワードの絞り込みを効かせず、チーム全体を取得する', async () => {
+    installBootstrap({
+      webAppUrl: WEB_APP_URL,
+      query: 'projects=100&assignees=10&statuses=処理中&keyword=API&view=summary'
+    })
     install(defaultResponder(true))
     const user = userEvent.setup()
 
     render(<App />)
-    expect(await screen.findByText(/リリースを選ぶと/u)).toBeDefined()
-    await waitFor(() => {
-      expect(callsTo('releases')).toHaveLength(1)
-    })
-    expect(callsTo('issues')).toHaveLength(0)
-
-    await user.click(screen.getByRole('button', { name: 'ガント' }))
     await waitFor(() => {
       expect(callsTo('issues')).toHaveLength(1)
     })
+    const summaryParams = callsTo('issues')[0].params
+    expect(summaryParams.assigneeIds).toBeUndefined()
+    expect(summaryParams.statuses).toBeUndefined()
+    expect(summaryParams.keyword).toBeUndefined()
+
+    // ガントへ移ると、残しておいた絞り込みが効く。
+    await user.click(screen.getByRole('button', { name: 'ガント' }))
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10')
+    })
+  })
+
+  it('リリースを選ぶと期間を空にし、日付を入れるとリリースを外す', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    const from = (await screen.findByLabelText('開始')) as HTMLInputElement
+    expect(from.value).toBe('')
+    fireEvent.change(from, { target: { value: '2026-10-01' } })
+    expect(from.value).toBe('2026-10-01')
+    // 空いていた終了日は既定の期間で埋める（今月の初めから 3 か月後の月末）。
+    expect((screen.getByLabelText('終了') as HTMLInputElement).value).toBe('2026-12-31')
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ from: '2026-10-01', to: '2026-12-31' })
+    })
+    expect(callsTo('issues').at(-1)?.params.releases).toBeUndefined()
+  })
+
+  it('期間とリリースが両方入った古い URL は、リリースを採る', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&from=2026-01-01&to=2026-03-31' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
+    expect((screen.getByLabelText('開始') as HTMLInputElement).value).toBe('')
   })
 
   it('表示条件をアドレスバーの URL へ書き出す', async () => {

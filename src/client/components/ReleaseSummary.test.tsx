@@ -36,13 +36,11 @@ function setup(props: Partial<SummaryProps> = {}) {
     <Harness
       issues={ISSUES}
       releaseDates={[SEP16, SEP30]}
-      noSelection={false}
+      range={null}
       loading={false}
       today={TODAY}
       releaseMilestones={{ [SEP16]: 'PJA v1.0' }}
       onSelectAssignee={onSelectAssignee}
-      filterNotes={[]}
-      onClearFilters={() => undefined}
       {...props}
     />
   )
@@ -52,7 +50,7 @@ function setup(props: Partial<SummaryProps> = {}) {
 describe('ReleaseSummary', () => {
   it('リリースごとに残り・進捗・遅延・レビュー待ちをカードに出す', () => {
     setup()
-    const card = screen.getByRole('button', { name: /9\/16（水）/u })
+    const card = screen.getByRole('button', { name: /2026\/9\/16（水）/u })
     expect(within(card).getByText('あと 6 日')).toBeDefined()
     expect(within(card).getByText('完了 1 / 全 4')).toBeDefined()
     expect(within(card).getByText('遅延 1')).toBeDefined()
@@ -76,7 +74,7 @@ describe('ReleaseSummary', () => {
   it('カードを選ぶと、担当者の表がそのリリースに切り替わる', async () => {
     const { user } = setup()
     await user.click(screen.getByRole('button', { name: /9\/30（水）/u }))
-    expect(screen.getByRole('heading', { name: '9/30（水） リリースの担当者ごとの量' })).toBeDefined()
+    expect(screen.getByRole('heading', { name: '2026/9/30（水） リリースの担当者ごとの量' })).toBeDefined()
     expect(within(screen.getByRole('table')).queryByText('山田太郎')).toBeNull()
   })
 
@@ -86,28 +84,31 @@ describe('ReleaseSummary', () => {
     expect(onSelectAssignee).toHaveBeenCalledWith(20)
   })
 
-  it('リリースを選んでいなければ選び方を案内する', () => {
-    setup({ releaseDates: [], noSelection: true })
-    expect(screen.getByText(/リリースを選ぶと/u)).toBeDefined()
+  it('期間で集計するときは、期限が期間に入る課題をマイルストーンの有無に関係なく 1 枚のカードで数える', () => {
+    const issues = [
+      makeIssue({ id: 1, dueDate: '2026-09-12', releaseDates: [] }),
+      makeIssue({ id: 2, dueDate: '2026-09-20', releaseDates: [SEP30], isClosed: true, statusName: '完了' }),
+      makeIssue({ id: 3, dueDate: '2026-10-05', releaseDates: [] }),
+      // 子課題が同じ期間にあるため、親課題は数えない。
+      makeIssue({ id: 4, dueDate: '2026-09-25', releaseDates: [] }),
+      makeIssue({ id: 5, dueDate: '2026-09-24', parentIssueId: 4, assigneeId: 20, assigneeName: '佐藤花子' })
+    ]
+    setup({ issues, releaseDates: [], range: { from: '2026-09-01', to: '2026-09-30' } })
+    const card = screen.getByRole('button', { name: /2026\/9\/1（火） 〜 2026\/9\/30（水）/u })
+    expect(within(card).getByText('あと 20 日')).toBeDefined()
+    expect(within(card).getByText('完了 1 / 全 3')).toBeDefined()
+    expect(screen.getByRole('heading', { name: '2026/9/1（火） 〜 2026/9/30（水） の担当者ごとの量' })).toBeDefined()
+  })
+
+  it('期間に当たる課題が無ければ、空の表ではなく理由を出す', () => {
+    setup({ issues: [], releaseDates: [], range: { from: '2026-09-01', to: '2026-09-30' } })
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.getByText(/この期間に期限を迎える課題がありません/u)).toBeDefined()
   })
 
   it('次回に当たるリリースが無ければそう伝える', () => {
-    setup({ releaseDates: [], noSelection: false })
+    setup({ releaseDates: [] })
     expect(screen.getByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
-  })
-
-  it('絞り込んでいれば、その条件と解除の手段を出す', async () => {
-    const onClearFilters = vi.fn()
-    const { user } = setup({ filterNotes: ['担当者 山田太郎', 'ステータス 処理中'], onClearFilters })
-    expect(screen.getByText('担当者 山田太郎 / ステータス 処理中')).toBeDefined()
-    expect(screen.getByText(/チーム全体の数字ではありません/u)).toBeDefined()
-    await user.click(screen.getByRole('button', { name: '解除' }))
-    expect(onClearFilters).toHaveBeenCalled()
-  })
-
-  it('絞り込んでいなければ注意書きを出さない', () => {
-    setup()
-    expect(screen.queryByText(/絞り込み中/u)).toBeNull()
   })
 
   it('期限を過ぎたリリースは、残りがあるときだけ超過として目立たせる', () => {
@@ -118,12 +119,12 @@ describe('ReleaseSummary', () => {
       within(screen.getByRole('button', { name }))
         .getByText(/日超過/u)
         .getAttribute('data-past')
-    expect(daysOf(/9\/1（火）/u)).toBe('false')
-    expect(daysOf(/9\/2（水）/u)).toBe('true')
+    expect(daysOf(/2026\/9\/1（火）/u)).toBe('false')
+    expect(daysOf(/2026\/9\/2（水）/u)).toBe('true')
   })
 
   it('リリースの一覧を取得している間は「無い」と言わない', () => {
-    setup({ releaseDates: [], noSelection: false, loading: true })
+    setup({ releaseDates: [], loading: true })
     expect(screen.queryByText('選んだリリースに当たるマイルストーンがありません。')).toBeNull()
   })
 

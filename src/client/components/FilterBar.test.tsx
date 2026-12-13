@@ -153,26 +153,39 @@ describe('FilterBar', () => {
     expect((screen.getByRole('button', { name: 'ステータス 完了以外すべて' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('リリースで絞り込んでいる間は、効かない期間と「日付未設定を含む」を無効にする', () => {
-    setup({ filter: { ...defaultFilter(NOW), releases: ['next'] } })
-    expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(true)
-    expect((screen.getByLabelText('終了') as HTMLInputElement).disabled).toBe(true)
+  it('リリースで絞り込んでいる間は期間を空で出し、日付を入れられるようにする', () => {
+    setup({ filter: { ...defaultFilter(NOW), releases: ['next'], from: '', to: '' } })
+    const from = screen.getByLabelText('開始') as HTMLInputElement
+    expect(from.value).toBe('')
+    expect(from.disabled).toBe(false)
+    expect(from.title).toMatch(/リリースでの絞り込みを外して/u)
     expect((screen.getByLabelText('日付未設定を含む') as HTMLInputElement).disabled).toBe(true)
     // 「完了を含む」は行の出し方に効くので操作できる。
     expect((screen.getByLabelText('完了を含む') as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('サマリーを表示している間は、ガントにしか効かない操作を無効にする', () => {
+  it('サマリーではプロジェクト・リリース・期間だけを出す', () => {
     setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
-    const isDisabled = (element: Element) => element.matches(':disabled')
-    expect(isDisabled(screen.getByLabelText('開始'))).toBe(true)
-    expect(isDisabled(screen.getByLabelText('大項目'))).toBe(true)
-    expect(isDisabled(screen.getByRole('button', { name: '週' }))).toBe(true)
-    expect(isDisabled(screen.getByLabelText('完了を含む'))).toBe(true)
-    expect(isDisabled(screen.getByLabelText('日付未設定を含む'))).toBe(true)
-    // 数える対象を決める絞り込みと、表示の切り替えは操作できる。
-    expect(isDisabled(screen.getByRole('button', { name: 'ガント' }))).toBe(false)
-    expect(isDisabled(screen.getByLabelText('キーワード'))).toBe(false)
+    expect(screen.getByRole('button', { name: 'プロジェクト 未選択' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'リリース 指定なし' })).toBeDefined()
+    expect(screen.getByLabelText('開始')).toBeDefined()
+    expect(screen.getByLabelText('終了')).toBeDefined()
+    expect(screen.queryByText('担当者')).toBeNull()
+    expect(screen.queryByText('ステータス')).toBeNull()
+    expect(screen.queryByLabelText('キーワード')).toBeNull()
+    expect(screen.queryByLabelText('大項目')).toBeNull()
+    expect(screen.queryByRole('button', { name: '週' })).toBeNull()
+    expect(screen.queryByLabelText('完了を含む')).toBeNull()
+  })
+
+  it('リリースの選択肢に年付きの日付と、どのプロジェクトのマイルストーンかを出し、名前でも探せる', async () => {
+    const { user } = setup()
+    await user.click(screen.getByRole('button', { name: 'リリース 指定なし' }))
+    expect(screen.getByText('2026/9/16（水）')).toBeDefined()
+    expect(screen.getByText('PJA v1.0')).toBeDefined()
+    await user.type(screen.getByPlaceholderText('絞り込み'), 'v1.0')
+    expect(screen.getByLabelText(/2026\/9\/16（水）/u)).toBeDefined()
+    expect(screen.queryByLabelText(/2026\/9\/30（水）/u)).toBeNull()
   })
 
   it('リリースで絞り込んでいなければ期間を操作できる', () => {

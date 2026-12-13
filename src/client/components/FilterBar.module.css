@@ -106,10 +106,3 @@
   border-color: var(--accent);
   color: var(--accent-text);
 }
-
-/* 絞り込みとは役割が違うため、右端へ寄せて区切る。 */
-.actions {
-  display: flex;
-  gap: 6px;
-  margin-left: auto;
-}

@@ -14,13 +14,13 @@ import {
   minorTicks,
   monthTicks,
   readableTextColor,
-  releaseMarks,
+  releaseTickTitles,
   resolveBar,
   statusColor,
   todayBand,
   weekendBands
 } from '../../shared/gantt'
-import type { GanttGroup, IssueBar, TimelineScale } from '../../shared/gantt'
+import type { GanttGroup, IssueBar, ReleaseMark, TimelineScale } from '../../shared/gantt'
 import {
   formatDaysLeft,
   formatHours,
@@ -60,8 +60,8 @@ type Props = {
   releaseDates?: readonly string[]
   /** リリースの期限日から、そこに含まれるマイルストーンの表記を引く表。 */
   releaseMilestones?: Readonly<Record<string, string>>
-  /** リリース日の線を引く日。 */
-  releaseLines?: readonly string[]
+  /** 目盛りに印を付けるリリース。選択中のプロジェクトにあるものすべて。 */
+  releaseMarks?: readonly ReleaseMark[]
 }
 
 /** 行の高さ（px）。CSS 側の値と合わせること。 */
@@ -69,6 +69,7 @@ const ROW_HEIGHT = 28
 
 const NO_DATES: readonly string[] = []
 const NO_MILESTONES: Readonly<Record<string, string>> = {}
+const NO_MARKS: readonly ReleaseMark[] = []
 
 export function GanttChart({
   issues,
@@ -80,7 +81,7 @@ export function GanttChart({
   onScrollPosition,
   releaseDates = NO_DATES,
   releaseMilestones = NO_MILESTONES,
-  releaseLines = NO_DATES
+  releaseMarks = NO_MARKS
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   // 子課題を開いている行。キーは `IssueBranch` の `rowKey`。
@@ -116,11 +117,11 @@ export function GanttChart({
   // リリースで絞り込んでいるときは、進み具合を数えるために完了した課題も取得している。
   // 行に出すかどうかは、ふだんと同じく「完了を含む」で決める。
   const showClosed = !releaseMode || filter.includeClosed
-  const releaseMarkList = useMemo(() => releaseMarks(scale, releaseLines), [scale, releaseLines])
-  // 目盛りが 1 日単位のときだけ、リリース日の目盛りに印を付ける。
-  const releaseDayKeys = useMemo(
-    () => new Map(filter.zoom === 'day' ? releaseMarkList.map((mark) => [mark.key, `${mark.label} リリース`]) : []),
-    [releaseMarkList, filter.zoom]
+  // リリース日を含む目盛りに印を付け、どのマイルストーンかを説明に出す。チャートの上に線を
+  // 引くとバーと重なって見づらいため、印は目盛りにだけ付ける。
+  const releaseTitles = useMemo(
+    () => releaseTickTitles(scale, filter.zoom, releaseMarks),
+    [scale, filter.zoom, releaseMarks]
   )
   // 子課題は表示期間で絞る前の、取得済みの全課題から引く。完了した課題を行に
   // 出さないときは、子課題からも除く。
@@ -207,14 +208,6 @@ export function GanttChart({
             {majors.map((tick) => (
               <div key={tick.key} className={styles.monthLine} style={{ left: tick.left }} />
             ))}
-            {releaseMarkList.map((mark) => (
-              <div
-                key={mark.key}
-                className={styles.releaseLine}
-                data-testid="release-line"
-                style={{ left: mark.left }}
-              />
-            ))}
           </div>
 
           <div className={styles.header}>
@@ -236,9 +229,8 @@ export function GanttChart({
                     data-today={tick.key === todayColumn?.key}
                     // 帯は装飾（aria-hidden）なので、祝日の名称はここで伝える。
                     data-holiday={holidayByKey.has(tick.key)}
-                    // 線は装飾（aria-hidden）なので、リリース日であることはここで伝える。
-                    data-release={releaseDayKeys.has(tick.key)}
-                    title={holidayByKey.get(tick.key) ?? releaseDayKeys.get(tick.key)}
+                    data-release={releaseTitles.has(tick.key)}
+                    title={tickTitle(holidayByKey.get(tick.key), releaseTitles.get(tick.key))}
                     style={{ left: tick.left, width: tick.width }}
                   >
                     {tick.label}
@@ -275,6 +267,14 @@ export function GanttChart({
       {tooltip ? <IssueTooltip state={tooltip} /> : null}
     </>
   )
+}
+
+/** 目盛りの説明。祝日とリリースが重なった日は、両方を出す。 */
+function tickTitle(holiday: string | undefined, release: string | undefined): string | undefined {
+  if (holiday && release) {
+    return `${holiday}\n${release}`
+  }
+  return holiday ?? release
 }
 
 /** 集合に `key` が無ければ足し、あれば除いた新しい集合を返す。 */

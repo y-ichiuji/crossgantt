@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { isDateKey, todayKey } from '../shared/date'
+import { todayKey } from '../shared/date'
 import {
-  clampRange,
+  applyFilterPatch,
   defaultFilter,
   encodeNameList,
   filterToQuery,
@@ -11,8 +11,10 @@ import {
   parseNameList
 } from '../shared/filter'
 import { releaseTimelineRange } from '../shared/gantt'
-import { describeMilestones, resolveReleaseDates } from '../shared/release'
+import type { ReleaseMark } from '../shared/gantt'
+import { describeMilestones, milestoneLabels, resolveReleaseDates } from '../shared/release'
 import type {
+  ViewMode,
   GanttIssue,
   IssuesQuery,
   Holiday,
@@ -128,46 +130,31 @@ function hasExplicitSelection(filter: ViewFilter): boolean {
  * 出すかは描画側で決める）。値を固定しておかないと、切り替えるたびに同じ内容を
  * Backlog から取り直すことになる。期間はサーバーの検査を通すためだけに送るので、
  * 今日 1 日にしておく。
+ *
+ * サマリーを期間で集計するときは、進み具合を数えるために完了した課題も取得する。
  */
 function fetchConditions(
   filter: ViewFilter,
-  inRelease: boolean,
   today: string
 ): Pick<IssuesQuery, 'from' | 'to' | 'includeClosed' | 'includeNoDate'> {
-  if (inRelease) {
+  if (filter.releases.length > 0) {
     return { from: today, to: today, includeClosed: false, includeNoDate: false }
   }
+  if (filter.view === 'summary') {
+    return { from: filter.from, to: filter.to, includeClosed: true, includeNoDate: false }
+  }
   return { from: filter.from, to: filter.to, includeClosed: filter.includeClosed, includeNoDate: filter.includeNoDate }
+}
+
+/** 画面上部のページ切り替えの見出し。 */
+const PAGE_LABELS: Record<ViewMode, string> = {
+  gantt: 'ガント',
+  summary: 'サマリー'
 }
 
 /** 取得を打ち切ったときの案内。リリースで絞るときは期間を問わず取得するため、期間を狭めても縮まない。 */
 function truncatedHint(inRelease: boolean): string {
   return inRelease ? 'リリースやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
-}
-
-/**
- * サマリーに「絞り込み中」と出す条件の表記。何も絞っていなければ空。
- *
- * 担当者の名前は、一覧が届く前は ID で代える。
- */
-function summaryFilterNotes(
-  assigneeIds: readonly number[],
-  statusNames: readonly string[],
-  keyword: string,
-  members: readonly MemberSummary[]
-): string[] {
-  const notes: string[] = []
-  if (assigneeIds.length > 0) {
-    const names = assigneeIds.map((id) => members.find((member) => member.id === id)?.name ?? `ID ${id}`)
-    notes.push(`担当者 ${names.join('、')}`)
-  }
-  if (statusNames.length > 0) {
-    notes.push(`ステータス ${statusNames.join('、')}`)
-  }
-  if (keyword.trim() !== '') {
-    notes.push(`キーワード「${keyword.trim()}」`)
-  }
-  return notes
 }
 
 export default function App() {
@@ -244,37 +231,9 @@ export default function App() {
    */
   const filterQuery = useMemo(() => filterToQuery(filter), [filter])
 
+  // リリースと期間はどちらか一方だけにする、壊れた日付を取り込まない、といった決まりは共有層にまとめてある。
   const patchFilter = useCallback((patch: Partial<ViewFilter>) => {
-    setFilter((prev) => {
-      const next = { ...prev, ...patch }
-      // <input type="date"> は消去中や入力途中に空文字を送ってくる。そのまま取り込むと
-      // 以降の日付計算が NaN になり、目盛りの生成で toISOString が RangeError を投げて
-      // 画面が真っ白になる。妥当な DateKey でなければ直前の値を保つ。
-      if (!isDateKey(next.from)) {
-        next.from = prev.from
-      }
-      if (!isDateKey(next.to)) {
-        next.to = prev.to
-      }
-      // 軸が 1 つも無いとグループ行を 1 つも作れず、課題がまるごと消える。
-      // 画面は「なし」を選べない作りだが、ここでも直前の値を保つ。
-      if (next.groupBy.length === 0) {
-        next.groupBy = prev.groupBy
-      }
-      // 期間が逆転しないように補正する。
-      if (next.to < next.from) {
-        if (patch.from === undefined) {
-          next.from = next.to
-        } else {
-          next.to = next.from
-        }
-      }
-      // 描画量が現実的な範囲に収まるよう、期間の長さにも上限を設ける。
-      const ranged = clampRange(next.from, next.to)
-      next.from = ranged.from
-      next.to = ranged.to
-      return next
-    })
+    setFilter((prev) => applyFilterPatch(prev, patch))
   }, [])
 
   /** 401 を受けたらセッションを捨ててログイン画面へ戻す。 */
@@ -537,8 +496,6 @@ export default function App() {
   const releasePending = filter.releases.length > 0 && !releasesKnown
   // 一覧を取り終えても「次回」に当たるリリースが無い。絞り込みを外して全件を出すことはしない。
   const releaseMissing = filter.releases.length > 0 && releasesKnown && releaseDates.length === 0
-  // サマリーはリリースを選ぶまで案内だけを出し、課題を使わない。取得して捨てることはしない。
-  const summaryIdle = filter.view === 'summary' && filter.releases.length === 0
 
   const inRelease = releaseDatesKey !== ''
   const {
@@ -546,21 +503,24 @@ export default function App() {
     to: queryTo,
     includeClosed: queryClosed,
     includeNoDate: queryNoDate
-  } = fetchConditions(filter, inRelease, today)
+  } = fetchConditions(filter, today)
+  // サマリーはチーム全体を数えるため、担当者・ステータス・キーワードの絞り込みを効かせない。
+  const teamWide = filter.view === 'summary'
 
   const query = useMemo<IssuesQuery>(
     () => ({
       projectIds: parseIdList(projectIdsKey),
-      assigneeIds: parseIdList(assigneeIdsKey),
-      statusNames: parseNameList(statusNamesKey),
+      assigneeIds: teamWide ? [] : parseIdList(assigneeIdsKey),
+      statusNames: teamWide ? [] : parseNameList(statusNamesKey),
       from: queryFrom,
       to: queryTo,
-      keyword: debouncedKeyword,
+      keyword: teamWide ? '' : debouncedKeyword,
       includeClosed: queryClosed,
       includeNoDate: queryNoDate,
       releaseDates: releaseDatesKey === '' ? [] : releaseDatesKey.split(',')
     }),
     [
+      teamWide,
       projectIdsKey,
       assigneeIdsKey,
       statusNamesKey,
@@ -602,11 +562,6 @@ export default function App() {
       setLoading(false)
       return
     }
-    if (summaryIdle) {
-      // 手元の課題は残しておく。ガントへ戻れば `summaryIdle` が下りて、この effect が取り直す。
-      setLoading(false)
-      return
-    }
     const controller = new AbortController()
 
     const run = async () => {
@@ -636,17 +591,23 @@ export default function App() {
     void run()
 
     return () => controller.abort()
-  }, [viewer, query, reloadToken, reportError, releasePending, releaseMissing, summaryIdle])
+  }, [viewer, query, reloadToken, reportError, releasePending, releaseMissing])
 
-  // リリースで絞るときは、表示期間の指定に代えて、リリースの課題がすべて入る範囲を描く。
-  // 期間はブックマークした URL に作った日のまま残るため、そのままだとバーが描けなくなっていく。
+  // リリースで絞るときは期間を持たないため、リリースの課題がすべて入る範囲を描く。
+  // 「次回」が決まる前や当たるリリースが無いときも、今日を含む範囲になる。
+  const releaseSelected = filter.releases.length > 0
   const timeline = useMemo(
-    () => (inRelease ? releaseTimelineRange(issues, releaseDates, today) : { from: filter.from, to: filter.to }),
-    [inRelease, issues, releaseDates, today, filter.from, filter.to]
+    () => (releaseSelected ? releaseTimelineRange(issues, releaseDates, today) : { from: filter.from, to: filter.to }),
+    [releaseSelected, issues, releaseDates, today, filter.from, filter.to]
   )
   const chartFilter = useMemo(
-    () => (inRelease ? { ...filter, from: timeline.from, to: timeline.to } : filter),
-    [inRelease, filter, timeline.from, timeline.to]
+    () => (releaseSelected ? { ...filter, from: timeline.from, to: timeline.to } : filter),
+    [releaseSelected, filter, timeline.from, timeline.to]
+  )
+  // 期間で集計するときの期間。リリースを選んでいるときは期間を持たない。
+  const summaryRange = useMemo(
+    () => (releaseSelected ? null : { from: filter.from, to: filter.to }),
+    [releaseSelected, filter.from, filter.to]
   )
 
   // --- 祝日 ---
@@ -690,7 +651,13 @@ export default function App() {
     const projectKeys = Object.fromEntries(projects.map((project) => [project.id, project.projectKey]))
     return Object.fromEntries(releases.map((release) => [release.dueDate, describeMilestones(release, projectKeys)]))
   }, [projects, releases])
-  const releaseLines = useMemo(() => releases.map((release) => release.dueDate), [releases])
+  const releaseMarks = useMemo<ReleaseMark[]>(() => {
+    const projectKeys = Object.fromEntries(projects.map((project) => [project.id, project.projectKey]))
+    return releases.map((release) => ({
+      dueDate: release.dueDate,
+      milestones: milestoneLabels(release, projectKeys)
+    }))
+  }, [projects, releases])
 
   const { hidden: filterHidden, handleScroll } = useHideOnScroll()
   const filterAreaRef = useRef<HTMLDivElement>(null)
@@ -710,13 +677,6 @@ export default function App() {
     [patchFilter, handleScroll]
   )
 
-  // サマリーに「絞り込み中」と出すための条件の表記。担当者の名前は、一覧が届く前は ID で代える。
-  const filterNotes = useMemo(
-    () => summaryFilterNotes(filter.assigneeIds, filter.statusNames, filter.keyword, members),
-    [filter.assigneeIds, filter.statusNames, filter.keyword, members]
-  )
-  const clearFilters = useCallback(() => patchFilter({ assigneeIds: [], statusNames: [], keyword: '' }), [patchFilter])
-
   if (!sessionChecked) {
     return <output className={styles.loading}>読み込み中…</output>
   }
@@ -728,14 +688,42 @@ export default function App() {
   return (
     <div className={styles.app}>
       {/*
-       * 上に積むほどガントの高さが削られるため、見出しや件数は置かず、操作ボタンも
-       * 絞り込みの枠へ同居させる。チャートを下へ読み進めている間は枠ごと畳み、
+       * 上に積むほどガントの高さが削られるため、ページの切り替えと操作ボタンを 1 段にまとめ、
+       * 絞り込みと一緒に畳む。チャートを下へ読み進めている間は枠ごと畳み、
        * 上へ戻したら出す。畳んでいる間は inert にして、見えない入力へ
        * フォーカスが移らないようにする。ログイン先のスペースと利用者名は、
        * それを確かめたくなる唯一の場面であるログアウトボタンの説明に持たせる。
        */}
       <div ref={filterAreaRef} className={styles.filterArea} data-hidden={filterHidden} inert={filterHidden}>
         <div className={styles.filterInner}>
+          <div className={styles.topBar}>
+            <nav className={styles.pages} aria-label="ページ">
+              {(Object.keys(PAGE_LABELS) as ViewMode[]).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={styles.pageTab}
+                  aria-current={value === filter.view ? 'page' : undefined}
+                  onClick={() => patchFilter({ view: value })}
+                >
+                  {PAGE_LABELS[value]}
+                </button>
+              ))}
+            </nav>
+            <div className={styles.actions}>
+              <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
+                再読込
+              </button>
+              <button
+                type="button"
+                className={styles.button}
+                onClick={handleLogout}
+                title={`${viewer.space} / ${viewer.name} からログアウト`}
+              >
+                ログアウト
+              </button>
+            </div>
+          </div>
           <FilterBar
             filter={filter}
             onChange={patchFilter}
@@ -745,21 +733,6 @@ export default function App() {
             releases={releases}
             today={today}
             loading={loading}
-            actions={
-              <>
-                <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
-                  再読込
-                </button>
-                <button
-                  type="button"
-                  className={styles.button}
-                  onClick={handleLogout}
-                  title={`${viewer.space} / ${viewer.name} からログアウト`}
-                >
-                  ログアウト
-                </button>
-              </>
-            }
           />
         </div>
       </div>
@@ -799,15 +772,13 @@ export default function App() {
           <ReleaseSummary
             issues={issues}
             releaseDates={releaseDates}
-            noSelection={filter.releases.length === 0}
+            range={summaryRange}
             loading={loading}
             today={today}
             releaseMilestones={releaseMilestones}
             focusedRelease={focusedRelease}
             onFocusRelease={setFocusedRelease}
             onSelectAssignee={showAssigneeGantt}
-            filterNotes={filterNotes}
-            onClearFilters={clearFilters}
             onScrollPosition={handleChartScroll}
           />
         ) : (
@@ -821,7 +792,7 @@ export default function App() {
             onScrollPosition={handleChartScroll}
             releaseDates={releaseDates}
             releaseMilestones={releaseMilestones}
-            releaseLines={releaseLines}
+            releaseMarks={releaseMarks}
           />
         )}
         {loading ? (

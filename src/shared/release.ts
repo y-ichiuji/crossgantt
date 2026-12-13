@@ -87,9 +87,19 @@ export function resolveReleaseDates(
   return [...dates].toSorted()
 }
 
-/** `12/9（水）` 形式の表記。 */
+/**
+ * `2026/12/9（水）` 形式の表記。
+ *
+ * リリースは年をまたいで選べるため、年も付ける。絞り込みの選択肢・見出し・カード・目盛りで
+ * 同じ表記にそろえ、同じリリースが別のものに見えないようにする。
+ */
 export function formatReleaseDate(dateKey: string): string {
-  return `${formatShort(dateKey)}（${WEEKDAYS[dayOfWeek(dateKey)]}）`
+  return `${dateKey.slice(0, 4)}/${formatShort(dateKey)}（${WEEKDAYS[dayOfWeek(dateKey)]}）`
+}
+
+/** 期間の表記（`2026/12/1（火）〜 2026/12/31（木）`）。サマリーを期間で集計するときの見出しに使う。 */
+export function formatRange(from: string, to: string): string {
+  return `${formatReleaseDate(from)} 〜 ${formatReleaseDate(to)}`
 }
 
 /** リリースまでの日数の表記。過ぎていれば超過日数を出す。 */
@@ -117,17 +127,20 @@ export function isAwaitingReview(issue: GanttIssue): boolean {
 }
 
 /**
- * リリースに含まれるマイルストーンの表記（`PJA v3.4 ・ PJB 2026.12.1`）。
+ * リリースに含まれるマイルストーンを 1 つずつ表記したもの（`PJA v3.4`）。
  *
  * プロジェクトキーが分からないものは名前だけを出す。
  */
-export function describeMilestones(release: ReleaseSummary, projectKeys: Record<number, string>): string {
-  return release.milestones
-    .map(({ projectId, name }) => {
-      const key = projectKeys[projectId]
-      return key ? `${key} ${name}` : name
-    })
-    .join(' ・ ')
+export function milestoneLabels(release: ReleaseSummary, projectKeys: Readonly<Record<number, string>>): string[] {
+  return release.milestones.map(({ projectId, name }) => {
+    const key = projectKeys[projectId]
+    return key ? `${key} ${name}` : name
+  })
+}
+
+/** リリースに含まれるマイルストーンを 1 行に並べた表記（`PJA v3.4 ・ PJB 2026.12.1`）。 */
+export function describeMilestones(release: ReleaseSummary, projectKeys: Readonly<Record<number, string>>): string {
+  return milestoneLabels(release, projectKeys).join(' ・ ')
 }
 
 /** 予定時間の表記。小数は 1 桁までに丸める。 */

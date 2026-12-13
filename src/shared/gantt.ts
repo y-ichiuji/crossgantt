@@ -195,9 +195,33 @@ function childReleaseIndex(issues: readonly GanttIssue[]): Map<number, Set<strin
  * 子課題がある親課題を除いたもの。
  */
 export function issuesToCount(issues: readonly GanttIssue[], releaseDate: string): GanttIssue[] {
-  const inRelease = issues.filter((issue) => issue.releaseDates.includes(releaseDate))
-  const index = childReleaseIndex(inRelease)
-  return inRelease.filter((issue) => !index.get(issue.id)?.has(releaseDate))
+  return withoutParentsOfScoped(issues.filter((issue) => issue.releaseDates.includes(releaseDate)))
+}
+
+/**
+ * 期間の進み具合に数える課題。期限（`effectiveDueDate`）が期間に入る課題のうち、
+ * 同じ期間に子課題がある親課題を除いたもの。両端の日を含む。
+ *
+ * マイルストーンの有無は問わない。リリースの決まっていない課題も、期限で区切って数えるため。
+ */
+export function issuesDueWithin(issues: readonly GanttIssue[], from: string, to: string): GanttIssue[] {
+  return withoutParentsOfScoped(
+    issues.filter((issue) => {
+      const due = effectiveDueDate(issue)
+      return due !== null && due >= from && due <= to
+    })
+  )
+}
+
+/** 同じ集まりの中に子課題がある親課題を除く。作業の実体は子課題にあり、両方を数えると膨らむ。 */
+function withoutParentsOfScoped(scoped: readonly GanttIssue[]): GanttIssue[] {
+  const parents = new Set<number>()
+  for (const issue of scoped) {
+    if (issue.parentIssueId !== null && issue.parentIssueId !== issue.id) {
+      parents.add(issue.parentIssueId)
+    }
+  }
+  return scoped.filter((issue) => !parents.has(issue.id))
 }
 
 /** 表示期間に重なる課題だけを残す。日付なし課題は常に除外する。 */
@@ -744,17 +768,37 @@ export function holidayBands(scale: TimelineScale, zoom: Zoom, holidays: readonl
     }))
 }
 
+/** 目盛りに印を付けるリリース 1 つぶん。 */
+export type ReleaseMark = {
+  /** yyyy-MM-dd */
+  dueDate: string
+  /** 含まれるマイルストーンの表記（`PJA v1.2`）。 */
+  milestones: readonly string[]
+}
+
 /**
- * リリース日の線。リリース日の終わり（翌日との境目）に引く。
+ * リリース日を含む目盛り（ヘッダー下段）と、その目盛りに出す説明。
  *
- * リリース当日の作業までが間に合う範囲なので、日の始まりではなく終わりに置く。
- * 表示期間の外の日付は返さない。
+ * 日ズームではリリース日の目盛り、それ以外ではリリース日を含む週の目盛りに付ける。
+ * 説明はリリースごとに「日付 リリース」の行とマイルストーンの行を並べる。表示期間の外の
+ * 日付は数えない。目盛りのキーは `minorTicks` と同じ。
  */
-export function releaseMarks(scale: TimelineScale, dates: readonly string[]): TimelineTick[] {
-  return [...new Set(dates)]
-    .filter((date) => date >= scale.from && date <= scale.to)
-    .toSorted()
-    .map((date) => ({ key: date, label: formatReleaseDate(date), left: xOf(date, scale) + scale.pxPerDay, width: 0 }))
+export function releaseTickTitles(
+  scale: TimelineScale,
+  zoom: Zoom,
+  marks: readonly ReleaseMark[]
+): Map<string, string> {
+  const blocks = new Map<string, string[]>()
+  const sorted = marks
+    .filter((mark) => mark.dueDate >= scale.from && mark.dueDate <= scale.to)
+    .toSorted((a, b) => a.dueDate.localeCompare(b.dueDate))
+  for (const mark of sorted) {
+    const key = zoom === 'day' ? mark.dueDate : startOfWeek(mark.dueDate)
+    const lines = blocks.get(key) ?? []
+    lines.push(`${formatReleaseDate(mark.dueDate)} リリース`, ...mark.milestones)
+    blocks.set(key, lines)
+  }
+  return new Map([...blocks].map(([key, lines]) => [key, lines.join('\n')]))
 }
 
 /**

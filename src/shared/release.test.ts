@@ -4,10 +4,12 @@ import {
   describeMilestones,
   formatDaysLeft,
   formatHours,
+  formatRange,
   formatReleaseDate,
   isAwaitingReview,
   isReviewStatus,
   MAX_RELEASES,
+  milestoneLabels,
   NEXT_RELEASE,
   parseReleaseTokens,
   resolveReleaseDates
@@ -75,8 +77,25 @@ describe('resolveReleaseDates', () => {
 })
 
 describe('表記', () => {
-  it('リリース日は曜日付きで出す', () => {
-    expect(formatReleaseDate('2026-12-09')).toBe('12/9（水）')
+  it('リリース日は年と曜日付きで出す', () => {
+    expect(formatReleaseDate('2026-12-09')).toBe('2026/12/9（水）')
+  })
+
+  it('期間は両端を年と曜日付きで出す', () => {
+    expect(formatRange('2026-12-01', '2027-01-05')).toBe('2026/12/1（火） 〜 2027/1/5（火）')
+  })
+
+  it('マイルストーンはプロジェクトキーを付けて 1 つずつ出し、キーが分からなければ名前だけにする', () => {
+    const release = {
+      dueDate: '2026-12-09',
+      milestones: [
+        { projectId: 100, name: 'v1.2' },
+        { projectId: 999, name: '2026.12' }
+      ],
+      unfinished: false
+    }
+    expect(milestoneLabels(release, { 100: 'PJA' })).toEqual(['PJA v1.2', '2026.12'])
+    expect(describeMilestones(release, { 100: 'PJA' })).toBe('PJA v1.2 ・ 2026.12')
   })
 
   it('残り日数は今日・残り・超過で書き分ける', () => {

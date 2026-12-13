@@ -10,6 +10,7 @@ import {
   hasNoDate,
   holidayBands,
   isOverdue,
+  issuesDueWithin,
   issuesToCount,
   minorTicks,
   monthTicks,
@@ -18,7 +19,7 @@ import {
   projectColor,
   readableTextColor,
   relativeLuminance,
-  releaseMarks,
+  releaseTickTitles,
   releaseTimelineRange,
   statusColor,
   summarizeProgress,
@@ -581,9 +582,9 @@ describe('リリース日別のグルーピング', () => {
     const october = makeIssue({ id: 5, releaseDates: ['2026-10-01'] })
     const groups = groupIssues([october, none, v10, v09], ['release'], TODAY)
     expect(groups.map((group) => group.label)).toEqual([
-      '9/16（水） リリース',
-      '9/30（水） リリース',
-      '10/1（木） リリース',
+      '2026/9/16（水） リリース',
+      '2026/9/30（水） リリース',
+      '2026/10/1（木） リリース',
       'リリース日なし'
     ])
     expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16', '2026-09-30', '2026-10-01', null])
@@ -672,14 +673,69 @@ describe('親課題と子課題の数え方', () => {
   })
 })
 
-describe('releaseMarks', () => {
-  const scale = buildScale('2026-09-01', '2026-09-30', 'day')
+describe('期間で数える課題', () => {
+  const FROM = '2026-09-01'
+  const TO = '2026-09-30'
 
-  it('リリース日の終わりに線を置き、表示期間の外と重複は除く', () => {
-    const marks = releaseMarks(scale, ['2026-09-16', '2026-08-31', '2026-09-16', '2026-10-01'])
-    expect(marks.map((mark) => mark.key)).toEqual(['2026-09-16'])
-    // 9/16 は 16 日目。その日の終わりなので、期間の始まりから 16 日ぶん右。
-    expect(marks[0].left).toBe(16 * scale.pxPerDay)
+  it('期限が期間に入る課題を、マイルストーンの有無に関係なく数える（両端を含む）', () => {
+    const issues = [
+      makeIssue({ id: 1, dueDate: FROM }),
+      makeIssue({ id: 2, dueDate: TO, releaseDates: ['2026-09-30'] }),
+      makeIssue({ id: 3, dueDate: '2026-10-01' }),
+      makeIssue({ id: 4, startDate: '2026-09-01', dueDate: null })
+    ]
+    // 開始日だけの課題は期限が決まっていないため数えない。
+    expect(issuesDueWithin(issues, FROM, TO).map((issue) => issue.id)).toEqual([1, 2])
+  })
+
+  it('日付の無い課題は、マイルストーンの期限日で代えて数える', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: null, dueDate: null, milestoneDueDate: '2026-09-16' }),
+      makeIssue({ id: 2, startDate: null, dueDate: null, milestoneDueDate: '2026-10-16' }),
+      makeIssue({ id: 3, startDate: null, dueDate: null })
+    ]
+    expect(issuesDueWithin(issues, FROM, TO).map((issue) => issue.id)).toEqual([1])
+  })
+
+  it('同じ期間に子課題がある親課題は数えない', () => {
+    const parent = makeIssue({ id: 1, dueDate: '2026-09-20' })
+    const child = makeIssue({ id: 2, parentIssueId: 1, dueDate: '2026-09-15' })
+    const lateChild = makeIssue({ id: 3, parentIssueId: 4, dueDate: '2026-10-15' })
+    const parentOfLate = makeIssue({ id: 4, dueDate: '2026-09-25' })
+    expect(issuesDueWithin([parent, child, lateChild, parentOfLate], FROM, TO).map((issue) => issue.id)).toEqual([2, 4])
+  })
+})
+
+describe('releaseTickTitles', () => {
+  const marks = [
+    { dueDate: '2026-09-16', milestones: ['PJA v1.0', 'PJB 2026.09'] },
+    { dueDate: '2026-09-17', milestones: ['PJC v3'] },
+    { dueDate: '2026-08-31', milestones: ['PJA v0.9'] }
+  ]
+
+  it('日ズームではリリース日の目盛りに、日付とマイルストーンを並べた説明を付ける', () => {
+    const titles = releaseTickTitles(buildScale('2026-09-01', '2026-09-30', 'day'), 'day', marks)
+    expect([...titles.keys()]).toEqual(['2026-09-16', '2026-09-17'])
+    expect(titles.get('2026-09-16')).toBe('2026/9/16（水） リリース\nPJA v1.0\nPJB 2026.09')
+  })
+
+  it('週と月のズームでは、リリース日を含む週の目盛りにまとめて付ける', () => {
+    for (const zoom of ['week', 'month'] as const) {
+      const titles = releaseTickTitles(buildScale('2026-09-01', '2026-09-30', zoom), zoom, marks)
+      // 9/16（水）と 9/17（木）は、9/14（月）から始まる週に入る。
+      expect([...titles.keys()]).toEqual(['2026-09-14'])
+      expect(titles.get('2026-09-14')).toBe(
+        '2026/9/16（水） リリース\nPJA v1.0\nPJB 2026.09\n2026/9/17（木） リリース\nPJC v3'
+      )
+    }
+  })
+
+  it('目盛りのキーは minorTicks と同じ', () => {
+    const scale = buildScale('2026-09-01', '2026-09-30', 'week')
+    const keys = new Set(minorTicks(scale, 'week').map((tick) => tick.key))
+    for (const key of releaseTickTitles(scale, 'week', marks).keys()) {
+      expect(keys.has(key)).toBe(true)
+    }
   })
 })
 

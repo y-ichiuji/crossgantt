@@ -251,9 +251,15 @@ export function parseFilter(query: string, now: number = Date.now()): ViewFilter
     const value = values.get(key)
     return value === undefined ? undefined : decodeComponent(value)
   }
-  // 期間の逆転と過大な期間はここで正す。以降の描画・取得処理は
+  const releases = parseReleaseTokens(decoded('release')?.split(',') ?? [])
+  // 期間の逆転と過大な期間はここで正す。以降の描画・取得処理は、リリースを選んでいなければ
   // 「有効な DateKey で from <= to、かつ上限日数以内」を前提にしてよい。
-  const { from, to } = clampRange(parseDate(decoded('from'), base.from), parseDate(decoded('to'), base.to))
+  // リリースと期間はどちらか一方だけを持つ。両方入った URL（以前のブックマーク）は
+  // リリースを採る。毎週の「次回」のブックマークが、そのまま次のリリースを開くようにするため。
+  const { from, to } =
+    releases.length > 0
+      ? NO_RANGE
+      : clampRange(parseDate(decoded('from'), base.from), parseDate(decoded('to'), base.to))
   return {
     // `URLSearchParams` が書いた保存済みクエリでは `,` が `%2C` になっている。
     // 復号してから解釈すれば、新旧どちらの形でも読める。
@@ -267,9 +273,66 @@ export function parseFilter(query: string, now: number = Date.now()): ViewFilter
     zoom: parseEnum(decoded('zoom'), ZOOM_VALUES, base.zoom),
     includeClosed: parseBool(decoded('closed'), base.includeClosed),
     includeNoDate: parseBool(decoded('nodate'), base.includeNoDate),
-    releases: parseReleaseTokens(decoded('release')?.split(',') ?? []),
+    releases,
     view: parseEnum(decoded('view'), VIEW_VALUES, base.view)
   }
+}
+
+/** リリースを選んでいるときの期間。リリースと期間はどちらか一方だけを持つ。 */
+const NO_RANGE = { from: '', to: '' } as const
+
+/** 日付として受け取れる値か。`<input type="date">` は消去中や入力途中に空文字を送ってくる。 */
+function typedDate(value: string | undefined): value is string {
+  return value !== undefined && isDateKey(value)
+}
+
+/**
+ * 表示条件に変更を当てた結果を返す。
+ *
+ * リリースと期間はどちらか一方だけを持つ。リリースを選べば期間を空にし、日付を入れれば
+ * リリースを外す。両方を効かせると、同じ課題がどちらの条件で出ているのか読めなくなる。
+ *
+ * - 日付として読めない値は直前の値を保つ。そのまま取り込むと以降の日付計算が NaN になり、
+ *   目盛りの生成で toISOString が RangeError を投げて画面が真っ白になる
+ * - リリースも期間も無くなったら、空いた日付を既定の期間で埋める。描く範囲も集計する範囲も
+ *   無い状態は作らない
+ * - 期間の逆転と過大な期間は `clampRange` と同じく正す
+ */
+export function applyFilterPatch(prev: ViewFilter, patch: Partial<ViewFilter>, now: number = Date.now()): ViewFilter {
+  const next = { ...prev, ...patch }
+  // 軸が 1 つも無いとグループ行を 1 つも作れず、課題がまるごと消える。
+  // 画面は「なし」を選べない作りだが、ここでも直前の値を保つ。
+  if (next.groupBy.length === 0) {
+    next.groupBy = prev.groupBy
+  }
+  if (patch.releases !== undefined && patch.releases.length > 0) {
+    return { ...next, ...NO_RANGE }
+  }
+  const dateTyped = typedDate(patch.from) || typedDate(patch.to)
+  next.from = typedDate(patch.from) ? patch.from : prev.from
+  next.to = typedDate(patch.to) ? patch.to : prev.to
+  if (dateTyped) {
+    next.releases = []
+  }
+  if (next.releases.length > 0) {
+    return { ...next, ...NO_RANGE }
+  }
+  return { ...next, ...fillRange(next.from, next.to, typedDate(patch.from), now) }
+}
+
+/**
+ * 空いた日付を既定の期間で埋め、逆転と過大な期間を正す。
+ *
+ * 逆転したときは動かした側を優先し、もう片方をそろえる。
+ */
+function fillRange(from: string, to: string, fromMoved: boolean, now: number): { from: string; to: string } {
+  const base = defaultRange(now)
+  const start = from === '' ? base.from : from
+  const end = to === '' ? base.to : to
+  if (end >= start) {
+    return clampRange(start, end)
+  }
+  return fromMoved ? clampRange(start, start) : clampRange(end, end)
 }
 
 /** 表示条件を URL クエリ文字列へ書き出す。既定値と同じ項目は省略する。 */
@@ -295,8 +358,11 @@ export function filterToQuery(filter: ViewFilter, now: number = Date.now()): str
   // 表示期間は既定値と一致していても必ず書き出す。既定値は「今日」を基準に
   // 計算されるため、省略すると URL の意味が開いた日によって変わってしまい、
   // 共有した相手（や日をまたいだ自分のブックマーク）が別の期間を見ることになる。
-  set('from', filter.from)
-  set('to', filter.to)
+  // リリースを選んでいるときは期間を持たない（開始日と終了日はそろって空になる）ため、書き出さない。
+  if (filter.from !== '') {
+    set('from', filter.from)
+    set('to', filter.to)
+  }
   if (filter.keyword) {
     set('keyword', filter.keyword)
   }

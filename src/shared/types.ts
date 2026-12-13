@@ -109,9 +109,13 @@ export type ViewFilter = {
   projectIds: number[]
   assigneeIds: number[]
   statusNames: string[]
-  /** yyyy-MM-dd */
+  /**
+   * yyyy-MM-dd。リリースを選んでいるときは空文字。
+   *
+   * リリースと期間はどちらか一方だけを持つ（`shared/filter.ts` の `applyFilterPatch`）。
+   */
   from: string
-  /** yyyy-MM-dd */
+  /** yyyy-MM-dd。リリースを選んでいるときは空文字。 */
   to: string
   keyword: string
   /**

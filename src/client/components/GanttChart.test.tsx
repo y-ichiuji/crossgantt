@@ -518,21 +518,27 @@ describe('子課題の開閉', () => {
 describe('リリースで絞り込んでいるとき', () => {
   const RELEASE = '2026-09-16'
 
-  function setupRelease(issues: GanttIssue[], filter: Partial<ViewFilter> = {}) {
+  function setupRelease(issues: GanttIssue[], filter: Partial<ViewFilter> = {}, holidays: Holiday[] = []) {
     render(
       <GanttChart
         issues={issues}
         filter={{ ...FILTER, groupBy: ['release', 'assignee'], ...filter }}
         today={TODAY}
         projectNames={{ 100: 'PJA プロジェクトA' }}
-        holidays={[]}
+        holidays={holidays}
         loading={false}
         releaseDates={[RELEASE]}
         releaseMilestones={{ [RELEASE]: 'PJA v1.0' }}
-        releaseLines={[RELEASE, '2026-09-30']}
+        releaseMarks={[
+          { dueDate: RELEASE, milestones: ['PJA v1.0', 'PJB 2026.09'] },
+          { dueDate: '2026-09-30', milestones: ['PJA v1.1'] }
+        ]}
       />
     )
   }
+
+  /** リリース日の印を付けた目盛り。 */
+  const releaseTicks = () => [...document.querySelectorAll<HTMLElement>('[data-release="true"]')]
 
   const OPEN = makeIssue({ id: 1, issueKey: 'PJA-1', releaseDates: [RELEASE] })
   const CLOSED = makeIssue({ id: 3, issueKey: 'PJA-3', releaseDates: [RELEASE], isClosed: true, statusName: '完了' })
@@ -553,7 +559,7 @@ describe('リリースで絞り込んでいるとき', () => {
     expect(within(releaseHeader).getByText('完了 1 / 全 3')).toBeDefined()
     expect(within(releaseHeader).getByText('レビュー待ち 1')).toBeDefined()
     expect(within(releaseHeader).getByText('PJA v1.0')).toBeDefined()
-    expect(screen.getByText('9/16（水） リリース')).toBeDefined()
+    expect(screen.getByText('2026/9/16（水） リリース')).toBeDefined()
   })
 
   it('表示期間の外の課題も行に出し、完了した課題は「完了を含む」まで行に出さない', () => {
@@ -572,9 +578,24 @@ describe('リリースで絞り込んでいるとき', () => {
     expect(screen.getAllByText('レビュー')).toHaveLength(1)
   })
 
-  it('表示期間内のリリース日に線を引く', () => {
+  it('リリース日の目盛りに印を付け、どのマイルストーンかを説明に出す', () => {
     setupRelease([OPEN])
-    expect(screen.getAllByTestId('release-line')).toHaveLength(2)
+    const ticks = releaseTicks()
+    expect(ticks).toHaveLength(2)
+    expect(ticks[0].title).toBe('2026/9/16（水） リリース\nPJA v1.0\nPJB 2026.09')
+  })
+
+  it('祝日と重なったリリース日は、祝日名とリリースを両方出す', () => {
+    setupRelease([OPEN], {}, [{ dateKey: RELEASE, name: '架空の祝日' }])
+    expect(releaseTicks()[0].title).toBe('架空の祝日\n2026/9/16（水） リリース\nPJA v1.0\nPJB 2026.09')
+  })
+
+  it('週ズームでは、リリース日を含む週の目盛りに印を付ける', () => {
+    setupRelease([OPEN], { zoom: 'week' })
+    const ticks = releaseTicks()
+    // 9/16 と 9/30 は別の週に入る。
+    expect(ticks).toHaveLength(2)
+    expect(ticks[0].title).toContain('2026/9/16（水） リリース')
   })
 
   it('リリースに課題が無ければ案内を出す', () => {

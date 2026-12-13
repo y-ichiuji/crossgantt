@@ -1,10 +1,11 @@
 import { useMemo } from 'react'
 
-import { issuesToCount, summarizeProgress } from '../../shared/gantt'
+import { issuesDueWithin, issuesToCount, summarizeProgress } from '../../shared/gantt'
 import type { ProgressStats } from '../../shared/gantt'
 import {
   formatDaysLeft,
   formatHours,
+  formatRange,
   formatReleaseDate,
   RELEASE_MISSING_HINT,
   RELEASE_MISSING_MESSAGE
@@ -16,12 +17,17 @@ import { AssigneeAvatar } from './AssigneeAvatar'
 import styles from './ReleaseSummary.module.css'
 
 type Props = {
-  /** 取得した課題。リリースで絞り込んでいるときは完了したものも含む。 */
+  /** 取得した課題。完了したものも含む。 */
   issues: GanttIssue[]
-  /** 絞り込んでいるリリースの期限日（`next` は解決済み）。 */
+  /** 絞り込んでいるリリースの期限日（`next` は解決済み）。期間で集計するときは空。 */
   releaseDates: readonly string[]
-  /** リリースを 1 つも選んでいないかどうか。案内の文言を変えるために使う。 */
-  noSelection: boolean
+  /**
+   * 期間で集計するときの期間。リリースを選んでいるときは null。
+   *
+   * リリースと期間はどちらか一方だけを持つ。期間のときは、期限が期間に入る課題を
+   * マイルストーンの有無に関係なく数える。
+   */
+  range: { from: string; to: string } | null
   /** 取得中かどうか。リリースの一覧が届く前に「リリースが無い」と言わないために使う。 */
   loading: boolean
   today: string
@@ -37,16 +43,62 @@ type Props = {
   onFocusRelease: (date: string) => void
   /** 担当者の行を選んだとき。その担当者で絞ったガントへ移る。 */
   onSelectAssignee: (assigneeId: number) => void
-  /**
-   * 担当者・ステータス・キーワードで絞り込んでいるときの、条件の表記。空なら絞り込んでいない。
-   *
-   * サマリーはチーム全体の量を見る画面なので、絞り込んだまま開くと全体の数字と
-   * 読み違えやすい。ステータスで絞ると完了した課題も取得しないため、進み具合も変わる。
-   * 絞り込み中であることと解除の手段を、数字の上に出す。
-   */
-  filterNotes: readonly string[]
-  onClearFilters: () => void
   onScrollPosition?: (position: ScrollPosition) => void
+}
+
+/** カード 1 枚ぶんの集計の単位。リリース 1 つか、期間全体。 */
+type Scope = {
+  key: string
+  /** カードの見出し。 */
+  title: string
+  /** 残り日数を数える先の日。 */
+  deadline: string
+  /** 担当者の表の見出し。 */
+  heading: string
+  /** 担当者の表に出す行が無いときの案内。 */
+  emptyMessage: string
+  /** 数える課題。同じ単位に子課題がある親課題は除いてある。 */
+  counted: GanttIssue[]
+  milestones: string | undefined
+}
+
+/** 期間で集計するときの単位のキー。リリースの期限日とは重ならない。 */
+const RANGE_KEY = 'range'
+
+/**
+ * 集計の単位を組み立てる。
+ *
+ * 同じ単位に子課題がある親課題は数えない。作業の実体は子課題にあり、両方を数えると膨らむ。
+ */
+function buildScopes(
+  issues: readonly GanttIssue[],
+  releaseDates: readonly string[],
+  range: Props['range'],
+  releaseMilestones: Props['releaseMilestones']
+): Scope[] {
+  if (range) {
+    const title = formatRange(range.from, range.to)
+    return [
+      {
+        key: RANGE_KEY,
+        title,
+        deadline: range.to,
+        heading: `${title} の担当者ごとの量`,
+        emptyMessage: 'この期間に期限を迎える課題がありません。期間やプロジェクトの選択を見直してください。',
+        counted: issuesDueWithin(issues, range.from, range.to),
+        milestones: undefined
+      }
+    ]
+  }
+  return releaseDates.map((date) => ({
+    key: date,
+    title: formatReleaseDate(date),
+    deadline: date,
+    heading: `${formatReleaseDate(date)} リリースの担当者ごとの量`,
+    emptyMessage: 'このリリースに当たる課題がありません。プロジェクトの選択を見直してください。',
+    counted: issuesToCount(issues, date),
+    milestones: releaseMilestones[date]
+  }))
 }
 
 /** 担当者 1 人ぶんの量。 */
@@ -93,89 +145,56 @@ function hoursLabel(progress: ProgressStats): string {
   return `${formatHours(progress.estimatedHours)}${missing}`
 }
 
-/** リリースが決まらないときの案内。 */
-function SummaryEmpty({ noSelection, loading }: { noSelection: boolean; loading: boolean }) {
+/** 選んだリリースに当たるマイルストーンが無いときの案内。 */
+function SummaryEmpty({ loading }: { loading: boolean }) {
   // 一覧が届く前は「次回」が決まっていないだけなので、案内を出さず読み込み中の表示に任せる。
-  if (loading && !noSelection) {
+  if (loading) {
     return null
   }
   return (
     <div className={styles.empty}>
-      {noSelection ? (
-        <>
-          <p>リリースを選ぶと、リリースごとの進み具合と担当者ごとの残りを表示します。</p>
-          <p className={styles.emptyHint}>絞り込みの「リリース」で「次回」か日付を選んでください。</p>
-        </>
-      ) : (
-        <>
-          <p>{RELEASE_MISSING_MESSAGE}</p>
-          <p className={styles.emptyHint}>{RELEASE_MISSING_HINT}</p>
-        </>
-      )}
-    </div>
-  )
-}
-
-/** 絞り込んでいるときの注意書き。絞り込んでいなければ何も出さない。 */
-function FilterNotice({ notes, onClear }: { notes: readonly string[]; onClear: () => void }) {
-  if (notes.length === 0) {
-    return null
-  }
-  return (
-    <div className={styles.filterNotice}>
-      <span>
-        絞り込み中: <strong>{notes.join(' / ')}</strong>（チーム全体の数字ではありません）
-      </span>
-      <button type="button" className={styles.filterClear} onClick={onClear}>
-        解除
-      </button>
+      <p>{RELEASE_MISSING_MESSAGE}</p>
+      <p className={styles.emptyHint}>{RELEASE_MISSING_HINT}</p>
     </div>
   )
 }
 
 /**
- * リリースごとの進み具合と、担当者ごとの残りの量。
+ * リリースか期間ごとの進み具合と、担当者ごとの残りの量。
  *
  * 朝会で「どのリリースにどれだけ残っているか」「誰に寄っているか」を一目で見るための画面。
+ * チーム全体を数えるため、担当者・ステータス・キーワードの絞り込みは効かない。
  * 担当者の行を選ぶと、その担当者で絞ったガントへ移って課題の中身を見られる。
  */
 export function ReleaseSummary({
   issues,
   releaseDates,
-  noSelection,
+  range,
   loading,
   today,
   releaseMilestones,
   focusedRelease,
   onFocusRelease,
   onSelectAssignee,
-  filterNotes,
-  onClearFilters,
   onScrollPosition
 }: Props) {
-  // 選んだリリースが絞り込みから外れたら、先頭のリリースへ戻す。
-  let current: string | null = null
-  if (focusedRelease !== null && releaseDates.includes(focusedRelease)) {
-    current = focusedRelease
-  } else if (releaseDates.length > 0) {
-    current = releaseDates[0]
-  }
-
-  // 同じリリースに子課題がある親課題は数えない。作業の実体は子課題にあり、両方を数えると膨らむ。
+  const scopes = useMemo(
+    () => buildScopes(issues, releaseDates, range, releaseMilestones),
+    [issues, releaseDates, range, releaseMilestones]
+  )
   const cards = useMemo(
-    () => releaseDates.map((date) => ({ date, progress: summarizeProgress(issuesToCount(issues, date), today) })),
-    [issues, releaseDates, today]
+    () => scopes.map((scope) => ({ scope, progress: summarizeProgress(scope.counted, today) })),
+    [scopes, today]
   )
-  const loads = useMemo(
-    () => (current === null ? [] : loadsByAssignee(issuesToCount(issues, current), today)),
-    [issues, current, today]
-  )
-  const total = cards.find((card) => card.date === current)?.progress ?? null
+  // 選んだリリースが絞り込みから外れたら、先頭のものへ戻す。
+  const current = cards.find((card) => card.scope.key === focusedRelease) ?? cards.at(0)
+  const loads = useMemo(() => (current ? loadsByAssignee(current.scope.counted, today) : []), [current, today])
 
-  if (current === null) {
-    return <SummaryEmpty noSelection={noSelection} loading={loading} />
+  if (!current) {
+    return <SummaryEmpty loading={loading} />
   }
 
+  const total = current.progress
   const maxRemaining = Math.max(1, ...loads.map((load) => load.progress.remaining))
 
   return (
@@ -191,23 +210,22 @@ export function ReleaseSummary({
           : undefined
       }
     >
-      <FilterNotice notes={filterNotes} onClear={onClearFilters} />
       <div className={styles.cards}>
-        {cards.map(({ date, progress }) => {
+        {cards.map(({ scope, progress }) => {
           const percent = progress.total > 0 ? Math.round((progress.closed / progress.total) * 100) : 0
           return (
             <button
-              key={date}
+              key={scope.key}
               type="button"
               className={styles.card}
-              aria-pressed={date === current}
-              onClick={() => onFocusRelease(date)}
+              aria-pressed={scope.key === current.scope.key}
+              onClick={() => onFocusRelease(scope.key)}
             >
               <span className={styles.cardTop}>
-                <span className={styles.cardDate}>{formatReleaseDate(date)}</span>
+                <span className={styles.cardDate}>{scope.title}</span>
                 {/* 期限を過ぎても、残りが無ければ遅れではないので赤くしない。 */}
-                <span className={styles.cardDays} data-past={date < today && progress.remaining > 0}>
-                  {formatDaysLeft(today, date)}
+                <span className={styles.cardDays} data-past={scope.deadline < today && progress.remaining > 0}>
+                  {formatDaysLeft(today, scope.deadline)}
                 </span>
               </span>
               <span className={styles.cardCount}>
@@ -226,12 +244,10 @@ export function ReleaseSummary({
                 {progress.awaitingReview > 0 ? (
                   <span className={styles.reviewBadge}>レビュー待ち {progress.awaitingReview}</span>
                 ) : null}
-                {/* 完了していない課題だけの合計。リリース全体の見積もりと読まれないよう「残り」と付ける。 */}
+                {/* 完了していない課題だけの合計。全体の見積もりと読まれないよう「残り」と付ける。 */}
                 <span className={styles.plainBadge}>残り予定 {hoursLabel(progress)}</span>
               </span>
-              {releaseMilestones[date] ? (
-                <span className={styles.cardMilestones}>{releaseMilestones[date]}</span>
-              ) : null}
+              {scope.milestones ? <span className={styles.cardMilestones}>{scope.milestones}</span> : null}
             </button>
           )
         })}
@@ -240,15 +256,13 @@ export function ReleaseSummary({
       <section className={styles.panel} aria-labelledby="release-load-heading">
         <div className={styles.panelHead}>
           <h2 id="release-load-heading" className={styles.panelTitle}>
-            {formatReleaseDate(current)} リリースの担当者ごとの量
+            {current.scope.heading}
           </h2>
           <span className={styles.panelHint}>担当者を選ぶと、その担当者で絞ったガントへ移ります</span>
         </div>
         {loads.length === 0 ? (
           // 0 件のカードと空の表だけでは「進み具合 0」と読めてしまうため、理由を出す。
-          <p className={styles.panelEmpty}>
-            このリリースに当たる課題がありません。プロジェクト・担当者・ステータス・キーワードの条件を見直してください。
-          </p>
+          <p className={styles.panelEmpty}>{current.scope.emptyMessage}</p>
         ) : (
           <div className={styles.tableScroll}>
             <table className={styles.table}>
@@ -309,18 +323,16 @@ export function ReleaseSummary({
                   </tr>
                 ))}
               </tbody>
-              {total ? (
-                <tfoot>
-                  <tr>
-                    <th scope="row">合計</th>
-                    <td>{total.remaining}</td>
-                    <td>{total.awaitingReview}</td>
-                    <td>{total.overdue}</td>
-                    <td>{hoursLabel(total)}</td>
-                    <td>{total.closed}</td>
-                  </tr>
-                </tfoot>
-              ) : null}
+              <tfoot>
+                <tr>
+                  <th scope="row">合計</th>
+                  <td>{total.remaining}</td>
+                  <td>{total.awaitingReview}</td>
+                  <td>{total.overdue}</td>
+                  <td>{hoursLabel(total)}</td>
+                  <td>{total.closed}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}
