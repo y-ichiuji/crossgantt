@@ -504,13 +504,14 @@ export default function App() {
     includeClosed: queryClosed,
     includeNoDate: queryNoDate
   } = fetchConditions(filter, today)
-  // サマリーはチーム全体を数えるため、担当者・ステータス・キーワードの絞り込みを効かせない。
+  // サマリーには、ステータスとキーワードの絞り込みを効かせない。ステータスで絞ると完了した課題が
+  // 抜けて進み具合が崩れ、キーワードは数える対象を決める条件として読まれにくいため。担当者は効かせる。
   const teamWide = filter.view === 'summary'
 
   const query = useMemo<IssuesQuery>(
     () => ({
       projectIds: parseIdList(projectIdsKey),
-      assigneeIds: teamWide ? [] : parseIdList(assigneeIdsKey),
+      assigneeIds: parseIdList(assigneeIdsKey),
       statusNames: teamWide ? [] : parseNameList(statusNamesKey),
       from: queryFrom,
       to: queryTo,
@@ -677,6 +678,13 @@ export default function App() {
     [patchFilter, handleScroll]
   )
 
+  // サマリーで担当者を絞っているときの、担当者名の一覧。名前は一覧が届く前は ID で代える。
+  const assigneeNames = useMemo(
+    () => filter.assigneeIds.map((id) => members.find((member) => member.id === id)?.name ?? `ID ${id}`),
+    [filter.assigneeIds, members]
+  )
+  const clearAssignees = useCallback(() => patchFilter({ assigneeIds: [] }), [patchFilter])
+
   if (!sessionChecked) {
     return <output className={styles.loading}>読み込み中…</output>
   }
@@ -779,6 +787,8 @@ export default function App() {
             focusedRelease={focusedRelease}
             onFocusRelease={setFocusedRelease}
             onSelectAssignee={showAssigneeGantt}
+            assigneeNames={assigneeNames}
+            onClearAssignees={clearAssignees}
             onScrollPosition={handleChartScroll}
           />
         ) : (

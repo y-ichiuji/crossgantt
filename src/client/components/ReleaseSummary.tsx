@@ -43,6 +43,14 @@ type Props = {
   onFocusRelease: (date: string) => void
   /** 担当者の行を選んだとき。その担当者で絞ったガントへ移る。 */
   onSelectAssignee: (assigneeId: number) => void
+  /**
+   * 担当者で絞っているときの担当者名。空なら絞っていない。
+   *
+   * 担当者を選んでガントへ移ると、その担当者で絞ったまま戻ってくる。チーム全体の数字と
+   * 読み違えないよう、絞り込み中であることと解除の手段を数字の上に出す。
+   */
+  assigneeNames: readonly string[]
+  onClearAssignees: () => void
   onScrollPosition?: (position: ScrollPosition) => void
 }
 
@@ -84,7 +92,7 @@ function buildScopes(
         title,
         deadline: range.to,
         heading: `${title} の担当者ごとの量`,
-        emptyMessage: 'この期間に期限を迎える課題がありません。期間やプロジェクトの選択を見直してください。',
+        emptyMessage: 'この期間に期限を迎える課題がありません。期間・プロジェクト・担当者の選択を見直してください。',
         counted: issuesDueWithin(issues, range.from, range.to),
         milestones: undefined
       }
@@ -95,7 +103,7 @@ function buildScopes(
     title: formatReleaseDate(date),
     deadline: date,
     heading: `${formatReleaseDate(date)} リリースの担当者ごとの量`,
-    emptyMessage: 'このリリースに当たる課題がありません。プロジェクトの選択を見直してください。',
+    emptyMessage: 'このリリースに当たる課題がありません。プロジェクト・担当者の選択を見直してください。',
     counted: issuesToCount(issues, date),
     milestones: releaseMilestones[date]
   }))
@@ -159,11 +167,28 @@ function SummaryEmpty({ loading }: { loading: boolean }) {
   )
 }
 
+/** 担当者で絞っているときの注意書き。絞っていなければ何も出さない。 */
+function AssigneeNotice({ names, onClear }: { names: readonly string[]; onClear: () => void }) {
+  if (names.length === 0) {
+    return null
+  }
+  return (
+    <div className={styles.filterNotice}>
+      <span>
+        担当者で絞り込み中: <strong>{names.join('、')}</strong>（チーム全体の数字ではありません）
+      </span>
+      <button type="button" className={styles.filterClear} onClick={onClear}>
+        解除
+      </button>
+    </div>
+  )
+}
+
 /**
  * リリースか期間ごとの進み具合と、担当者ごとの残りの量。
  *
  * 朝会で「どのリリースにどれだけ残っているか」「誰に寄っているか」を一目で見るための画面。
- * チーム全体を数えるため、担当者・ステータス・キーワードの絞り込みは効かない。
+ * 完了した課題も数えるため、ステータスとキーワードの絞り込みは効かない。担当者では絞れる。
  * 担当者の行を選ぶと、その担当者で絞ったガントへ移って課題の中身を見られる。
  */
 export function ReleaseSummary({
@@ -176,6 +201,8 @@ export function ReleaseSummary({
   focusedRelease,
   onFocusRelease,
   onSelectAssignee,
+  assigneeNames,
+  onClearAssignees,
   onScrollPosition
 }: Props) {
   const scopes = useMemo(
@@ -210,6 +237,7 @@ export function ReleaseSummary({
           : undefined
       }
     >
+      <AssigneeNotice names={assigneeNames} onClear={onClearAssignees} />
       <div className={styles.cards}>
         {cards.map(({ scope, progress }) => {
           const percent = progress.total > 0 ? Math.round((progress.closed / progress.total) * 100) : 0

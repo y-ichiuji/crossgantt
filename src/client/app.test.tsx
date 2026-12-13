@@ -647,7 +647,7 @@ describe('リリースでの絞り込み', () => {
     expect(callsTo('issues').at(-1)?.params).toMatchObject({ from: '2026-09-01', to: '2026-09-30', closed: '1' })
   })
 
-  it('サマリーは担当者・ステータス・キーワードの絞り込みを効かせず、チーム全体を取得する', async () => {
+  it('サマリーは担当者で絞り、ステータスとキーワードの絞り込みは効かせない', async () => {
     installBootstrap({
       webAppUrl: WEB_APP_URL,
       query: 'projects=100&assignees=10&statuses=処理中&keyword=API&view=summary'
@@ -660,15 +660,30 @@ describe('リリースでの絞り込み', () => {
       expect(callsTo('issues')).toHaveLength(1)
     })
     const summaryParams = callsTo('issues')[0].params
-    expect(summaryParams.assigneeIds).toBeUndefined()
+    expect(summaryParams.assigneeIds).toBe('10')
     expect(summaryParams.statuses).toBeUndefined()
     expect(summaryParams.keyword).toBeUndefined()
+    // チーム全体の数字と読み違えないよう、担当者で絞っていることを出す。
+    expect(await screen.findByText(/担当者で絞り込み中/u)).toBeDefined()
 
-    // ガントへ移ると、残しておいた絞り込みが効く。
+    // ガントへ移ると、残しておいたステータスとキーワードの絞り込みも効く。
     await user.click(screen.getByRole('button', { name: 'ガント' }))
     await waitFor(() => {
-      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10')
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10', keyword: 'API' })
     })
+  })
+
+  it('サマリーの「解除」で担当者の絞り込みを外し、チーム全体を取り直す', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&assignees=10&view=summary' })
+    install(defaultResponder(true))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: '解除' }))
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBeUndefined()
+    })
+    expect(screen.queryByText(/担当者で絞り込み中/u)).toBeNull()
   })
 
   it('リリースを選ぶと期間を空にし、日付を入れるとリリースを外す', async () => {

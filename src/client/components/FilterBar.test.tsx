@@ -164,13 +164,13 @@ describe('FilterBar', () => {
     expect((screen.getByLabelText('完了を含む') as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('サマリーではプロジェクト・リリース・期間だけを出す', () => {
+  it('サマリーではプロジェクト・リリース・期間・担当者だけを出す', () => {
     setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
     expect(screen.getByRole('button', { name: 'プロジェクト 未選択' })).toBeDefined()
     expect(screen.getByRole('button', { name: 'リリース 指定なし' })).toBeDefined()
     expect(screen.getByLabelText('開始')).toBeDefined()
     expect(screen.getByLabelText('終了')).toBeDefined()
-    expect(screen.queryByText('担当者')).toBeNull()
+    expect(screen.getByRole('button', { name: '担当者 すべて' })).toBeDefined()
     expect(screen.queryByText('ステータス')).toBeNull()
     expect(screen.queryByLabelText('キーワード')).toBeNull()
     expect(screen.queryByLabelText('大項目')).toBeNull()

@@ -122,9 +122,9 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
 /**
  * 表示条件を操作するツールバー。
  *
- * ページごとに中身を変える。サマリーはチーム全体をリリースか期間で数える画面なので、
- * プロジェクト・リリース・期間だけを出す。担当者などで絞れる入口を置くと、
- * 絞ったまま全体の数字と読み違える。
+ * ページごとに中身を変える。サマリーはリリースか期間で数える画面なので、プロジェクト・
+ * リリース・期間・担当者だけを出す。ステータスやキーワードで絞ると完了した課題が
+ * 抜けて進み具合が崩れるため、サマリーには出さない。
  */
 export function FilterBar({ filter, onChange, projects, members, statuses, releases, today, loading }: Props) {
   const summary = filter.view === 'summary'
@@ -179,25 +179,6 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
         />
       </label>
 
-      {summary ? null : (
-        <ChartControls filter={filter} onChange={onChange} members={members} statuses={statuses} loading={loading} />
-      )}
-    </div>
-  )
-}
-
-/** ガントにだけ出す絞り込みと表示の設定。 */
-function ChartControls({
-  filter,
-  onChange,
-  members,
-  statuses,
-  loading
-}: Pick<Props, 'filter' | 'onChange' | 'members' | 'statuses' | 'loading'>) {
-  // リリースで絞るときは、期間に関係なくリリースの課題を取得するため、「日付未設定を含む」は効かない。
-  const inRelease = filter.releases.length > 0
-  return (
-    <>
       <MultiSelect
         label="担当者"
         emptyLabel="すべて"
@@ -208,6 +189,22 @@ function ChartControls({
         disabled={loading}
       />
 
+      {summary ? null : <ChartControls filter={filter} onChange={onChange} statuses={statuses} loading={loading} />}
+    </div>
+  )
+}
+
+/** ガントにだけ出す絞り込みと表示の設定。 */
+function ChartControls({
+  filter,
+  onChange,
+  statuses,
+  loading
+}: Pick<Props, 'filter' | 'onChange' | 'statuses' | 'loading'>) {
+  // リリースで絞るときは、期間に関係なくリリースの課題を取得するため、「日付未設定を含む」は効かない。
+  const inRelease = filter.releases.length > 0
+  return (
+    <>
       <MultiSelect
         label="ステータス"
         emptyLabel="完了以外すべて"

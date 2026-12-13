@@ -41,6 +41,8 @@ function setup(props: Partial<SummaryProps> = {}) {
       today={TODAY}
       releaseMilestones={{ [SEP16]: 'PJA v1.0' }}
       onSelectAssignee={onSelectAssignee}
+      assigneeNames={[]}
+      onClearAssignees={() => undefined}
       {...props}
     />
   )
@@ -104,6 +106,20 @@ describe('ReleaseSummary', () => {
     setup({ issues: [], releaseDates: [], range: { from: '2026-09-01', to: '2026-09-30' } })
     expect(screen.queryByRole('table')).toBeNull()
     expect(screen.getByText(/この期間に期限を迎える課題がありません/u)).toBeDefined()
+  })
+
+  it('担当者で絞っていれば、その担当者と解除の手段を出す', async () => {
+    const onClearAssignees = vi.fn()
+    const { user } = setup({ assigneeNames: ['山田太郎', '佐藤花子'], onClearAssignees })
+    expect(screen.getByText('山田太郎、佐藤花子')).toBeDefined()
+    expect(screen.getByText(/チーム全体の数字ではありません/u)).toBeDefined()
+    await user.click(screen.getByRole('button', { name: '解除' }))
+    expect(onClearAssignees).toHaveBeenCalled()
+  })
+
+  it('担当者で絞っていなければ注意書きを出さない', () => {
+    setup()
+    expect(screen.queryByText(/担当者で絞り込み中/u)).toBeNull()
   })
 
   it('次回に当たるリリースが無ければそう伝える', () => {
