@@ -199,16 +199,35 @@ export function issuesToCount(issues: readonly GanttIssue[], releaseDate: string
 }
 
 /**
- * 期間の進み具合に数える課題。期限（`effectiveDueDate`）が期間に入る課題のうち、
+ * 課題が占める日の範囲（両端を含む）。サマリーの期間に入るかを決めるために使う。
+ *
+ * ガントのバー（`resolveBar`）とは違い、開始日だけの課題を今日まで伸ばさない。伸ばすと、
+ * 終わりの決まっていない課題がその週以降のすべての期間に入り続け、週の進み具合がぼやける。
+ *
+ * - 開始日と期限日がある: その間
+ * - 片方だけ: その 1 日
+ * - どちらも無い: マイルストーンの期限日の 1 日（無ければ null）
+ */
+export function issueSpan(issue: GanttIssue): { start: string; end: string } | null {
+  const { startDate, dueDate } = issue
+  if (startDate && dueDate) {
+    return startDate <= dueDate ? { start: startDate, end: dueDate } : { start: dueDate, end: startDate }
+  }
+  const day = startDate ?? effectiveDueDate(issue)
+  return day ? { start: day, end: day } : null
+}
+
+/**
+ * 期間の進み具合に数える課題。`issueSpan` が期間に 1 日でもかかる課題のうち、
  * 同じ期間に子課題がある親課題を除いたもの。両端の日を含む。
  *
- * マイルストーンの有無は問わない。リリースの決まっていない課題も、期限で区切って数えるため。
+ * マイルストーンの有無は問わない。リリースの決まっていない課題も、日付で区切って数えるため。
  */
-export function issuesDueWithin(issues: readonly GanttIssue[], from: string, to: string): GanttIssue[] {
+export function issuesInPeriod(issues: readonly GanttIssue[], from: string, to: string): GanttIssue[] {
   return withoutParentsOfScoped(
     issues.filter((issue) => {
-      const due = effectiveDueDate(issue)
-      return due !== null && due >= from && due <= to
+      const span = issueSpan(issue)
+      return span !== null && span.start <= to && span.end >= from
     })
   )
 }
@@ -313,7 +332,7 @@ const UNSET_LABELS: Record<'assignee' | 'milestone' | 'category' | 'release', st
   assignee: '未割り当て',
   milestone: 'マイルストーンなし',
   category: 'カテゴリなし',
-  release: 'リリース日なし'
+  release: 'マイルストーン期限日なし'
 }
 
 /** ある軸から見た、課題の所属先 1 つぶん。 */
@@ -342,7 +361,7 @@ function releaseSlots(issue: GanttIssue, options: GroupOptions): GroupSlot[] {
   }
   return dates.map((date) => ({
     key: `r:${date}`,
-    label: `${formatReleaseDate(date)} リリース`,
+    label: `${formatReleaseDate(date)} マイルストーン`,
     sortKey: date,
     assigneeId: null,
     releaseDate: date,
@@ -795,7 +814,7 @@ export function releaseTickTitles(
   for (const mark of sorted) {
     const key = zoom === 'day' ? mark.dueDate : startOfWeek(mark.dueDate)
     const lines = blocks.get(key) ?? []
-    lines.push(`${formatReleaseDate(mark.dueDate)} リリース`, ...mark.milestones)
+    lines.push(`${formatReleaseDate(mark.dueDate)} マイルストーン期限`, ...mark.milestones)
     blocks.set(key, lines)
   }
   return new Map([...blocks].map(([key, lines]) => [key, lines.join('\n')]))

@@ -25,6 +25,11 @@
   composes: textInput from '../styles/controls.module.css';
 }
 
+/* サマリーの期間を指定していないとき。今週の日付を出すが、既定の値であることが分かるよう薄くする。 */
+.input[data-default='true'] {
+  color: var(--text-muted);
+}
+
 .select {
   composes: textInput from '../styles/controls.module.css';
 }

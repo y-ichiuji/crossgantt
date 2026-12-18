@@ -158,29 +158,66 @@ describe('FilterBar', () => {
     const from = screen.getByLabelText('開始') as HTMLInputElement
     expect(from.value).toBe('')
     expect(from.disabled).toBe(false)
-    expect(from.title).toMatch(/リリースでの絞り込みを外して/u)
+    expect(from.title).toMatch(/マイルストーンでの絞り込みを外して/u)
     expect((screen.getByLabelText('日付未設定を含む') as HTMLInputElement).disabled).toBe(true)
     // 「完了を含む」は行の出し方に効くので操作できる。
     expect((screen.getByLabelText('完了を含む') as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('サマリーではプロジェクト・リリース・期間・担当者だけを出す', () => {
+  it('サマリーではプロジェクト・見ているメンバー・マイルストーン・期間だけを出し、既定の値を見せる', () => {
     setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
     expect(screen.getByRole('button', { name: 'プロジェクト 未選択' })).toBeDefined()
-    expect(screen.getByRole('button', { name: 'リリース 指定なし' })).toBeDefined()
-    expect(screen.getByLabelText('開始')).toBeDefined()
-    expect(screen.getByLabelText('終了')).toBeDefined()
-    expect(screen.getByRole('button', { name: '担当者 すべて' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '見ているメンバー 全員' })).toBeDefined()
+    // マイルストーンを指定していなければ「次回」で数えるため、その日付を出す。
+    expect(screen.getByRole('button', { name: 'マイルストーン 次回（2026/9/16（水））' })).toBeDefined()
+    // 期間を指定していなければ今週（土曜〜金曜）で数えるため、その日付を薄く出す。
+    const from = screen.getByLabelText('開始') as HTMLInputElement
+    expect(from.value).toBe('2026-09-05')
+    expect(from.dataset.default).toBe('true')
+    expect((screen.getByLabelText('終了') as HTMLInputElement).value).toBe('2026-09-11')
+    expect(screen.getByRole('button', { name: '今週' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByRole('button', { name: /^担当者/u })).toBeNull()
     expect(screen.queryByText('ステータス')).toBeNull()
     expect(screen.queryByLabelText('キーワード')).toBeNull()
     expect(screen.queryByLabelText('大項目')).toBeNull()
-    expect(screen.queryByRole('button', { name: '週' })).toBeNull()
     expect(screen.queryByLabelText('完了を含む')).toBeNull()
+  })
+
+  it('サマリーで選んだメンバー・期間は、ガントとは別の項目で通知する', async () => {
+    const { onChange, user } = setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
+    await user.click(screen.getByRole('button', { name: '見ているメンバー 全員' }))
+    await user.click(screen.getByLabelText('佐藤花子'))
+    expect(onChange).toHaveBeenCalledWith({ members: [20] })
+    fireEvent.change(screen.getByLabelText('開始'), { target: { value: '2026-09-01' } })
+    expect(onChange).toHaveBeenCalledWith({ summaryFrom: '2026-09-01' })
+  })
+
+  it('先週・来週で 1 週ずつずらし、今週に戻ったら指定を外す', async () => {
+    const { onChange, user } = setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
+    await user.click(screen.getByRole('button', { name: '‹ 先週' }))
+    expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '2026-08-29', summaryTo: '2026-09-04' })
+    await user.click(screen.getByRole('button', { name: '来週 ›' }))
+    expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '2026-09-12', summaryTo: '2026-09-18' })
+  })
+
+  it('先週から来週へ進めて今週になったら、日付を残さず今週に戻す', async () => {
+    const lastWeek = {
+      ...defaultFilter(NOW),
+      view: 'summary' as const,
+      summaryFrom: '2026-08-29',
+      summaryTo: '2026-09-04'
+    }
+    const { onChange, user } = setup({ filter: lastWeek })
+    expect((screen.getByLabelText('開始') as HTMLInputElement).dataset.default).toBe('false')
+    await user.click(screen.getByRole('button', { name: '来週 ›' }))
+    expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '', summaryTo: '' })
+    await user.click(screen.getByRole('button', { name: '今週' }))
+    expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '', summaryTo: '' })
   })
 
   it('リリースの選択肢に年付きの日付と、どのプロジェクトのマイルストーンかを出し、名前でも探せる', async () => {
     const { user } = setup()
-    await user.click(screen.getByRole('button', { name: 'リリース 指定なし' }))
+    await user.click(screen.getByRole('button', { name: 'マイルストーン 指定なし' }))
     expect(screen.getByText('2026/9/16（水）')).toBeDefined()
     expect(screen.getByText('PJA v1.0')).toBeDefined()
     await user.type(screen.getByPlaceholderText('絞り込み'), 'v1.0')

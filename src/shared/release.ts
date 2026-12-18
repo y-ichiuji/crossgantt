@@ -94,10 +94,15 @@ export function resolveReleaseDates(
  * 同じ表記にそろえ、同じリリースが別のものに見えないようにする。
  */
 export function formatReleaseDate(dateKey: string): string {
-  return `${dateKey.slice(0, 4)}/${formatShort(dateKey)}（${WEEKDAYS[dayOfWeek(dateKey)]}）`
+  return `${dateKey.slice(0, 4)}/${formatMonthDay(dateKey)}`
 }
 
-/** 期間の表記（`2026/12/1（火）〜 2026/12/31（木）`）。サマリーを期間で集計するときの見出しに使う。 */
+/** `12/9（水）` 形式の、年を省いた表記。今週・先週・来週のように年が明らかな見出しに使う。 */
+export function formatMonthDay(dateKey: string): string {
+  return `${formatShort(dateKey)}（${WEEKDAYS[dayOfWeek(dateKey)]}）`
+}
+
+/** 期間の表記（`2026/12/1（火） 〜 2026/12/31（木）`）。サマリーの期間の見出しに使う。 */
 export function formatRange(from: string, to: string): string {
   return `${formatReleaseDate(from)} 〜 ${formatReleaseDate(to)}`
 }
@@ -153,6 +158,6 @@ export function formatHours(hours: number): string {
  *
  * ガントとサマリーの両方で出す。片方だけ直して食い違わないよう、文言はここにまとめる。
  */
-export const RELEASE_MISSING_MESSAGE = '選んだリリースに当たるマイルストーンがありません。'
+export const RELEASE_MISSING_MESSAGE = '選んだ期限日に当たるマイルストーンがありません。'
 export const RELEASE_MISSING_HINT =
-  '「次回」は今日以降で最も近いリリースと、期限を過ぎても完了していない課題が残るリリースです。プロジェクトやリリースの選択を見直してください。'
+  '「次回」は今日以降で最も近い期限日のマイルストーンと、期限を過ぎても完了していない課題が残るマイルストーンです。プロジェクトやマイルストーンの選択を見直してください。'

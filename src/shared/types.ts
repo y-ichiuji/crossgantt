@@ -136,6 +136,23 @@ export type ViewFilter = {
    */
   releases: string[]
   view: ViewMode
+  /**
+   * サマリーで見ているメンバー（担当者 ID）。空なら課題のある担当者を全員出す。
+   *
+   * ガントの担当者の絞り込み（`assigneeIds`）とは別に持つ。サマリーから 1 人を選んで
+   * ガントへ移っても、見ているメンバーの組が崩れないようにするため。
+   */
+  members: number[]
+  /**
+   * サマリーで数えるリリース。値の形は `releases` と同じで、空なら `next` として扱う。
+   *
+   * サマリーはリリースと期間を同時に並べるため、ガントの `releases` / `from` / `to` とは別に持つ。
+   */
+  summaryReleases: string[]
+  /** サマリーで数える期間の開始日（yyyy-MM-dd）。空なら今日を含む週（土曜〜金曜）。 */
+  summaryFrom: string
+  /** サマリーで数える期間の終了日（yyyy-MM-dd）。`summaryFrom` と必ずそろって空になる。 */
+  summaryTo: string
 }
 
 /**

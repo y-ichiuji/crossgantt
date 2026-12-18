@@ -559,7 +559,7 @@ describe('リリースで絞り込んでいるとき', () => {
     expect(within(releaseHeader).getByText('完了 1 / 全 3')).toBeDefined()
     expect(within(releaseHeader).getByText('レビュー待ち 1')).toBeDefined()
     expect(within(releaseHeader).getByText('PJA v1.0')).toBeDefined()
-    expect(screen.getByText('2026/9/16（水） リリース')).toBeDefined()
+    expect(screen.getByText('2026/9/16（水） マイルストーン')).toBeDefined()
   })
 
   it('表示期間の外の課題も行に出し、完了した課題は「完了を含む」まで行に出さない', () => {
@@ -582,12 +582,12 @@ describe('リリースで絞り込んでいるとき', () => {
     setupRelease([OPEN])
     const ticks = releaseTicks()
     expect(ticks).toHaveLength(2)
-    expect(ticks[0].title).toBe('2026/9/16（水） リリース\nPJA v1.0\nPJB 2026.09')
+    expect(ticks[0].title).toBe('2026/9/16（水） マイルストーン期限\nPJA v1.0\nPJB 2026.09')
   })
 
   it('祝日と重なったリリース日は、祝日名とリリースを両方出す', () => {
     setupRelease([OPEN], {}, [{ dateKey: RELEASE, name: '架空の祝日' }])
-    expect(releaseTicks()[0].title).toBe('架空の祝日\n2026/9/16（水） リリース\nPJA v1.0\nPJB 2026.09')
+    expect(releaseTicks()[0].title).toBe('架空の祝日\n2026/9/16（水） マイルストーン期限\nPJA v1.0\nPJB 2026.09')
   })
 
   it('週ズームでは、リリース日を含む週の目盛りに印を付ける', () => {
@@ -595,12 +595,12 @@ describe('リリースで絞り込んでいるとき', () => {
     const ticks = releaseTicks()
     // 9/16 と 9/30 は別の週に入る。
     expect(ticks).toHaveLength(2)
-    expect(ticks[0].title).toContain('2026/9/16（水） リリース')
+    expect(ticks[0].title).toContain('2026/9/16（水） マイルストーン期限')
   })
 
   it('リリースに課題が無ければ案内を出す', () => {
     setupRelease([])
-    expect(screen.getByText('選んだリリースに課題がありません。')).toBeDefined()
+    expect(screen.getByText('選んだマイルストーンに課題がありません。')).toBeDefined()
   })
 
   it('完了した子課題は「完了を含む」まで親の下にも出さない', () => {
@@ -619,7 +619,7 @@ describe('リリースで絞り込んでいるとき', () => {
 describe('選んだリリースに当たる期限日が無いとき', () => {
   it('表示期間ではなくリリースの選択を見直すよう案内する', () => {
     setup([], { releases: ['next'] })
-    expect(screen.getByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
+    expect(screen.getByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
     expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
   })
 })

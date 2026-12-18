@@ -582,18 +582,20 @@ describe('リリースでの絞り込み', () => {
     expect(callsTo('releases')[0].params.today).toMatch(/^\d{4}-\d{2}-\d{2}$/u)
   })
 
-  it('次回に当たるリリースが無ければ、課題を取りに行かない', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
+  it('次回に当たるマイルストーンが無ければ、課題を取りに行かない', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next' })
     install((call) => (call.name === 'releases' ? ok([]) : defaultResponder(true)(call)))
 
     render(<App />)
-    expect(await screen.findByText('選んだリリースに当たるマイルストーンがありません。')).toBeDefined()
+    expect(await screen.findByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
     expect(callsTo('issues')).toHaveLength(0)
   })
+})
 
-  it('サマリーで担当者を選ぶと、その担当者で絞ったガントへ移る', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
-    install((call) =>
+describe('サマリー', () => {
+  /** 次回のマイルストーン（9/16）にも今週（9/5〜9/11）にも入る、山田さんの課題を返す。 */
+  function summaryResponder(): ScriptRunResponder {
+    return (call) =>
       call.name === 'issues'
         ? ok({
             issues: [makeIssue({ releaseDates: ['2026-09-16'] })],
@@ -603,87 +605,96 @@ describe('リリースでの絞り込み', () => {
             fetchedAt: new Date().toISOString()
           })
         : defaultResponder(true)(call)
-    )
-    const user = userEvent.setup()
+  }
+
+  it('次回のマイルストーンと今週（土曜〜金曜）の 2 本を、完了した課題も含めて取得する', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary' })
+    install(summaryResponder())
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: /山田太郎/u }))
-
-    await waitFor(() => {
-      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10')
-    })
-    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
+    expect(await screen.findByRole('article', { name: '2026/9/16（水）' })).toBeDefined()
+    expect(screen.getByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeDefined()
+    const params = callsTo('issues').map((call) => call.params)
+    expect(params).toHaveLength(2)
+    expect(params[0]).toMatchObject({ releases: '2026-09-16' })
+    expect(params[1]).toMatchObject({ from: '2026-09-05', to: '2026-09-11', closed: '1' })
+    expect(params[1].releases).toBeUndefined()
   })
 
-  it('サマリーで選んだリリースは、ガントへ移って戻ってきても保つ', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=2026-09-16,2026-09-30&view=summary' })
-    install((call) =>
-      call.name === 'issues'
-        ? ok({
-            issues: [makeIssue({ releaseDates: ['2026-09-30'] })],
-            truncated: false,
-            noDateTruncated: false,
-            requestCount: 1,
-            fetchedAt: new Date().toISOString()
-          })
-        : defaultResponder(true)(call)
-    )
-    const user = userEvent.setup()
+  it('次回に当たるマイルストーンが無くても、期間の分は取得して出す', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary' })
+    install((call) => (call.name === 'releases' ? ok([]) : summaryResponder()(call)))
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: /2026\/9\/30（水）/u }))
-    await user.click(await screen.findByRole('button', { name: /山田太郎/u }))
-    await user.click(screen.getByRole('button', { name: 'サマリー' }))
-
-    expect(await screen.findByRole('heading', { name: '2026/9/30（水） リリースの担当者ごとの量' })).toBeDefined()
-  })
-
-  it('サマリーでリリースを選んでいなければ、期間で完了した課題も含めて取得して集計する', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary&from=2026-09-01&to=2026-09-30' })
-    install(defaultResponder(true))
-
-    render(<App />)
-    expect(await screen.findByRole('button', { name: /2026\/9\/1（火） 〜 2026\/9\/30（水）/u })).toBeDefined()
-    expect(callsTo('issues').at(-1)?.params).toMatchObject({ from: '2026-09-01', to: '2026-09-30', closed: '1' })
-  })
-
-  it('サマリーは担当者で絞り、ステータスとキーワードの絞り込みは効かせない', async () => {
-    installBootstrap({
-      webAppUrl: WEB_APP_URL,
-      query: 'projects=100&assignees=10&statuses=処理中&keyword=API&view=summary'
-    })
-    install(defaultResponder(true))
-    const user = userEvent.setup()
-
-    render(<App />)
+    expect(await screen.findByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
     await waitFor(() => {
       expect(callsTo('issues')).toHaveLength(1)
     })
-    const summaryParams = callsTo('issues')[0].params
-    expect(summaryParams.assigneeIds).toBe('10')
-    expect(summaryParams.statuses).toBeUndefined()
-    expect(summaryParams.keyword).toBeUndefined()
-    // チーム全体の数字と読み違えないよう、担当者で絞っていることを出す。
-    expect(await screen.findByText(/担当者で絞り込み中/u)).toBeDefined()
-
-    // ガントへ移ると、残しておいたステータスとキーワードの絞り込みも効く。
-    await user.click(screen.getByRole('button', { name: 'ガント' }))
-    await waitFor(() => {
-      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10', keyword: 'API' })
-    })
+    expect(callsTo('issues')[0].params).toMatchObject({ from: '2026-09-05', to: '2026-09-11' })
   })
 
-  it('サマリーの「解除」で担当者の絞り込みを外し、チーム全体を取り直す', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&assignees=10&view=summary' })
-    install(defaultResponder(true))
+  it('見ているメンバーで絞り、ガントの担当者・ステータス・キーワードは効かせない', async () => {
+    installBootstrap({
+      webAppUrl: WEB_APP_URL,
+      query: 'projects=100&assignees=20&statuses=処理中&keyword=API&members=10&view=summary'
+    })
+    install(summaryResponder())
     const user = userEvent.setup()
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: '解除' }))
     await waitFor(() => {
-      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBeUndefined()
+      expect(callsTo('issues')).toHaveLength(2)
     })
-    expect(screen.queryByText(/担当者で絞り込み中/u)).toBeNull()
+    for (const call of callsTo('issues')) {
+      expect(call.params.assigneeIds).toBe('10')
+      expect(call.params.statuses).toBeUndefined()
+      expect(call.params.keyword).toBeUndefined()
+    }
+
+    // ガントへ移ると、ガントの担当者・ステータス・キーワードが効く。
+    await user.click(screen.getByRole('button', { name: 'ガント' }))
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '20', keyword: 'API' })
+    })
+  })
+
+  it('マイルストーンの欄を押すと、その担当者とマイルストーンで絞ったガントへ移る', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&members=10,20&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: '山田太郎 の次のマイルストーンの課題をガントで見る' }))
+
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10', releases: '2026-09-16' })
+    })
+    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
+
+    // サマリーへ戻っても、見ているメンバーの組は崩れない。
+    await user.click(screen.getByRole('button', { name: 'サマリー' }))
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10,20')
+    })
+  })
+
+  it('期間の欄を押すと、その担当者と期間で絞ったガントへ移る', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: '山田太郎 の今週の課題をガントで見る' }))
+
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({
+        assigneeIds: '10',
+        from: '2026-09-05',
+        to: '2026-09-11'
+      })
+    })
+    // ガントのマイルストーンの絞り込みは外れる。
+    expect(callsTo('issues').at(-1)?.params.releases).toBeUndefined()
   })
 
   it('リリースを選ぶと期間を空にし、日付を入れるとリリースを外す', async () => {

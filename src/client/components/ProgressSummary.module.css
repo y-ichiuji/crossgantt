@@ -1,5 +1,5 @@
 /*
- * リリースのサマリー画面。上にリリースのカード、下に担当者ごとの表を置く。
+ * サマリー画面。上にマイルストーンと期間のカードを左右に並べ、下にメンバーごとの表を置く。
  *
  * ガントと同じく、チャート領域の残りに合わせて縮め、ここだけをスクロールさせる。
  */
@@ -12,47 +12,48 @@
   overflow: auto;
 }
 
-.empty {
-  composes: panel from '../styles/controls.module.css';
-  padding: 40px 20px;
-  text-align: center;
+/*
+ * 左にマイルストーン、右に期間。狭い画面では縦に積む。
+ * 幅のメディアクエリは比較演算子の記法を求められるが、`<` は書けないため、列の折り返しで代える。
+ */
+.groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.groupLabel {
+  margin: 0;
   color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.groupEmpty {
+  composes: panel from '../styles/controls.module.css';
+  padding: 20px 16px;
+  color: var(--text-muted);
+  text-align: center;
 }
 
 .emptyHint {
   font-size: 12px;
 }
 
-/* 担当者で絞り込んでいるときの注意書き。全体の数字と読み違えないよう目立たせる。 */
-.filterNotice {
-  composes: panel from '../styles/controls.module.css';
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 12px;
-  font-size: 12px;
-  border-color: var(--review);
-  background: var(--review-bg);
-}
-
-.filterClear {
-  composes: button from '../styles/controls.module.css';
-}
-
-/* 担当者の表に出す行が無いとき。 */
+/* 表に出す行が無いとき。 */
 .panelEmpty {
   padding: 24px 12px;
   font-size: 12px;
   text-align: center;
   color: var(--text-muted);
-}
-
-.cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
 }
 
 .card {
@@ -61,22 +62,11 @@
   gap: 8px;
   min-width: 0;
   padding: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.card:hover {
-  border-color: var(--border-strong);
-}
-
-/* 担当者の表が対象にしているリリース。 */
-.card[aria-pressed='true'] {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .cardTop {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
@@ -207,6 +197,14 @@
   font-weight: 600;
 }
 
+/* マイルストーンと期間の見出し。下の列の固まりの名前なので、中央に置いて文字色を濃くする。 */
+.table thead th.groupHead {
+  border-left: 2px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  text-align: center;
+}
+
 .table th:first-child {
   text-align: left;
 }
@@ -230,6 +228,11 @@
   font-weight: 600;
 }
 
+/* マイルストーンの列と期間の列の境目。 */
+.table .sep {
+  border-left: 2px solid var(--border);
+}
+
 .who {
   display: inline-flex;
   align-items: center;
@@ -250,24 +253,36 @@
   text-decoration: underline;
 }
 
-/* 残りの量を棒の長さで比べる。数字だけより、偏りが一目で分かる。 */
-.load {
+/* 完了 / 全体と進捗の棒。 */
+.cell {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.loadTrack {
+.cellBar {
   position: relative;
-  width: 120px;
-  height: 8px;
+  width: 80px;
+  height: 6px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: 999px;
   background: var(--surface-alt);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
-.loadFill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--accent);
+.cellButton {
+  composes: cell;
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cellButton:hover {
+  background: var(--surface-alt);
+  color: var(--accent);
 }

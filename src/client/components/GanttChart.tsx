@@ -305,7 +305,7 @@ function EmptyState({ releaseMode, releaseSelected }: { releaseMode: boolean; re
   if (releaseMode) {
     return (
       <div className={styles.empty}>
-        <p>選んだリリースに課題がありません。</p>
+        <p>選んだマイルストーンに課題がありません。</p>
         <p className={styles.emptyHint}>担当者・ステータス・キーワードの条件を見直してください。</p>
       </div>
     )
