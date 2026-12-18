@@ -552,6 +552,16 @@ describe('リリースで絞り込んでいるとき', () => {
     statusName: 'Review'
   })
 
+  it('ステータスかキーワードで絞っている間は、見出しに完了数と進捗を出さない', () => {
+    setupRelease([OPEN, LATER], { statusNames: ['処理中'] })
+    const [releaseHeader, assigneeHeader] = screen.getAllByTestId('group-progress')
+    // 完了した課題を取得していないことがあり、完了数が実際より低く出るため。
+    expect(within(releaseHeader).queryByText(/^完了 /u)).toBeNull()
+    expect(within(releaseHeader).getByText('あと 6 日')).toBeDefined()
+    expect(within(releaseHeader).getByText(/完了数は出しません/u)).toBeDefined()
+    expect(within(assigneeHeader).queryByText(/^完了 /u)).toBeNull()
+  })
+
   it('リリースの見出しに残り日数と進み具合を出す', () => {
     setupRelease([OPEN, CLOSED, LATER])
     const [releaseHeader] = screen.getAllByTestId('group-progress')

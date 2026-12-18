@@ -621,6 +621,19 @@ describe('サマリー', () => {
     expect(params[1].releases).toBeUndefined()
   })
 
+  it('マイルストーンの一覧を取れなかったことは、続く課題の取得が終わっても伝え続ける', async () => {
+    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary' })
+    install((call) => (call.name === 'releases' ? failure(503, '一時的な失敗') : summaryResponder()(call)))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    // 期間の分を取り終えたあとも、失敗の理由が残っている。
+    await screen.findByRole('article', { name: '9/5（土）〜9/11（金）' })
+    expect(screen.getByRole('alert').textContent).toContain('一時的な失敗')
+  })
+
   it('次回に当たるマイルストーンが無くても、期間の分は取得して出す', async () => {
     installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&view=summary' })
     install((call) => (call.name === 'releases' ? ok([]) : summaryResponder()(call)))
@@ -664,7 +677,9 @@ describe('サマリー', () => {
     const user = userEvent.setup()
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: '山田太郎 の次のマイルストーンの課題をガントで見る' }))
+    await user.click(
+      await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの課題をガントで見る（/u })
+    )
 
     await waitFor(() => {
       expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10', releases: '2026-09-16' })
@@ -679,22 +694,31 @@ describe('サマリー', () => {
   })
 
   it('期間の欄を押すと、その担当者と期間で絞ったガントへ移る', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100&release=next&view=summary' })
+    installBootstrap({
+      webAppUrl: WEB_APP_URL,
+      query: 'projects=100&release=next&statuses=処理中&keyword=API&view=summary'
+    })
     install(summaryResponder())
     const user = userEvent.setup()
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: '山田太郎 の今週の課題をガントで見る' }))
+    await user.click(await screen.findByRole('button', { name: /^山田太郎 の今週の課題をガントで見る（/u }))
 
+    // 欄の件数と同じ一覧になるよう、完了した課題も含め、ステータスとキーワードを外して取る。
     await waitFor(() => {
       expect(callsTo('issues').at(-1)?.params).toMatchObject({
         assigneeIds: '10',
         from: '2026-09-05',
-        to: '2026-09-11'
+        to: '2026-09-11',
+        closed: '1'
       })
     })
-    // ガントのマイルストーンの絞り込みは外れる。
-    expect(callsTo('issues').at(-1)?.params.releases).toBeUndefined()
+    const params = callsTo('issues').at(-1)?.params
+    // ガントのマイルストーンの絞り込みも外れる。
+    expect(params?.releases).toBeUndefined()
+    expect(params?.statuses).toBeUndefined()
+    expect(params?.keyword).toBeUndefined()
+    expect((screen.getByLabelText('完了を含む') as HTMLInputElement).checked).toBe(true)
   })
 
   it('リリースを選ぶと期間を空にし、日付を入れるとリリースを外す', async () => {

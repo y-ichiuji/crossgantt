@@ -355,6 +355,7 @@ export function applyFilterPatch(prev: ViewFilter, patch: Partial<ViewFilter>, n
  * - 両端をそろって空で送るのは「今週」に戻す操作として扱う
  * - 日付として読めない値は直前の値を保つ（`<input type="date">` は消去中に空文字を送ってくる）
  * - 片方だけ入れたら、空いた側を今日を含む週で埋める
+ * - 結果が今日を含む週と同じなら、指定なしに戻す
  */
 function patchSummaryRange(
   prev: ViewFilter,
@@ -368,13 +369,18 @@ function patchSummaryRange(
     return NO_RANGE_SUMMARY
   }
   const { summaryFrom: typedFrom, summaryTo: typedTo } = patch
-  const fromTyped = typedDate(typedFrom)
   const from = typedDate(typedFrom) ? typedFrom : prev.summaryFrom
   const to = typedDate(typedTo) ? typedTo : prev.summaryTo
   if (from === '' && to === '') {
     return NO_RANGE_SUMMARY
   }
-  const range = fillRange(from, to, fromTyped, summaryWeek(todayKey(now)))
+  const thisWeek = summaryWeek(todayKey(now))
+  const range = fillRange(from, to, typedDate(typedFrom), thisWeek)
+  // 今週と同じ期間になったら（週のボタンで戻った、日付を手で入れたのどちらでも）指定を外す。
+  // 日付を残すと、そのブックマークが翌週も同じ週を開いてしまう。
+  if (range.from === thisWeek.from && range.to === thisWeek.to) {
+    return NO_RANGE_SUMMARY
+  }
   return { summaryFrom: range.from, summaryTo: range.to }
 }
 

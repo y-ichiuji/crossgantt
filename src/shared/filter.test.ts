@@ -370,6 +370,17 @@ describe('サマリーの表示条件', () => {
     })
   })
 
+  it('今週と同じ期間になったら、週のボタンでも手で入れた日付でも指定を外す', () => {
+    const lastWeek = { ...defaultFilter(NOW), summaryFrom: '2026-08-29', summaryTo: '2026-09-04' }
+    expect(applyFilterPatch(lastWeek, { summaryFrom: '2026-09-05', summaryTo: '2026-09-11' }, NOW)).toMatchObject({
+      summaryFrom: '',
+      summaryTo: ''
+    })
+    // 片方ずつ手で入れても、そろった時点で外す。
+    const typed = applyFilterPatch(defaultFilter(NOW), { summaryFrom: '2026-09-05' }, NOW)
+    expect(typed).toMatchObject({ summaryFrom: '', summaryTo: '' })
+  })
+
   it('両端を空で送ると今週に戻し、入力途中の空文字は取り込まない', () => {
     const set = { ...defaultFilter(NOW), summaryFrom: '2026-09-12', summaryTo: '2026-09-18' }
     expect(applyFilterPatch(set, { summaryFrom: '', summaryTo: '' }, NOW)).toMatchObject({

@@ -192,15 +192,16 @@ describe('FilterBar', () => {
     expect(onChange).toHaveBeenCalledWith({ summaryFrom: '2026-09-01' })
   })
 
-  it('先週・来週で 1 週ずつずらし、今週に戻ったら指定を外す', async () => {
+  it('先週・来週で、出している期間の開始日を含む週から 1 週ずつずらす', async () => {
     const { onChange, user } = setup({ filter: { ...defaultFilter(NOW), view: 'summary' } })
-    await user.click(screen.getByRole('button', { name: '‹ 先週' }))
+    // 矢印は読み上げから外しているので、名前は「先週」「来週」だけになる。
+    await user.click(screen.getByRole('button', { name: '先週' }))
     expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '2026-08-29', summaryTo: '2026-09-04' })
-    await user.click(screen.getByRole('button', { name: '来週 ›' }))
+    await user.click(screen.getByRole('button', { name: '来週' }))
     expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '2026-09-12', summaryTo: '2026-09-18' })
   })
 
-  it('先週から来週へ進めて今週になったら、日付を残さず今週に戻す', async () => {
+  it('期間を指定していれば薄く出さず、「今週」で指定を外す', async () => {
     const lastWeek = {
       ...defaultFilter(NOW),
       view: 'summary' as const,
@@ -209,8 +210,7 @@ describe('FilterBar', () => {
     }
     const { onChange, user } = setup({ filter: lastWeek })
     expect((screen.getByLabelText('開始') as HTMLInputElement).dataset.default).toBe('false')
-    await user.click(screen.getByRole('button', { name: '来週 ›' }))
-    expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '', summaryTo: '' })
+    expect(screen.getByRole('button', { name: '今週' }).getAttribute('aria-pressed')).toBe('false')
     await user.click(screen.getByRole('button', { name: '今週' }))
     expect(onChange).toHaveBeenLastCalledWith({ summaryFrom: '', summaryTo: '' })
   })

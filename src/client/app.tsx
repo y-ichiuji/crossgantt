@@ -13,7 +13,7 @@ import {
 import { releaseTimelineRange } from '../shared/gantt'
 import type { ReleaseMark } from '../shared/gantt'
 import { describeMilestones, milestoneLabels, NEXT_RELEASE, resolveReleaseDates } from '../shared/release'
-import { summaryWeek } from '../shared/summary-period'
+import { resolveSummaryPeriod } from '../shared/summary-period'
 import type { Period } from '../shared/summary-period'
 import type {
   ViewMode,
@@ -187,11 +187,6 @@ function summaryTokensKeyOf(filter: ViewFilter): string {
   return (filter.summaryReleases.length > 0 ? filter.summaryReleases : [NEXT_RELEASE]).join(',')
 }
 
-/** サマリーが数える期間。指定が無ければ今日を含む週（土曜〜金曜）。 */
-function summaryPeriodOf(summaryFrom: string, summaryTo: string, today: string): Period {
-  return summaryFrom === '' ? summaryWeek(today) : { from: summaryFrom, to: summaryTo }
-}
-
 type FetchResults = { view: ViewMode; lists: GanttIssue[][] }
 
 /**
@@ -264,6 +259,8 @@ export default function App() {
   const [noDateTruncated, setNoDateTruncated] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** マイルストーンの一覧を取れなかったときの理由。課題の取得のたびに消える `loadError` とは分ける。 */
+  const [releasesError, setReleasesError] = useState<string | null>(null)
 
   /**
    * 再読込ボタンを押すたびに増えるカウンタ。
@@ -362,6 +359,7 @@ export default function App() {
       setStatuses([])
       setReleases([])
       setReleasesFor(null)
+      setReleasesError(null)
       setResults({ view: 'gantt', lists: [] })
       setTruncated(false)
       setNoDateTruncated(false)
@@ -523,10 +521,17 @@ export default function App() {
     const runReleases = async () => {
       try {
         setReleases(await getReleases(ids, today, bypass, controller.signal))
+        setReleasesError(null)
         setReleasesFor(releasesKey)
       } catch (error: unknown) {
         if (!isAbort(error)) {
-          reportError(error)
+          if (error instanceof ApiError && error.isUnauthorized) {
+            reportError(error)
+          } else {
+            // 課題の取得とは別に持つ。この失敗で「次回」が確定して課題の取得が始まり、
+            // その取得がエラー表示を消すため、共通のエラーに入れると一瞬で見えなくなる。
+            setReleasesError(toMessage(error))
+          }
           // 「次回」を解決できないまま課題の取得を待ち続けないよう、空の一覧で確定させる。
           setReleases([])
           setReleasesFor(releasesKey)
@@ -571,7 +576,7 @@ export default function App() {
   )
   const summaryReleaseDatesKey = summaryReleaseDates.join(',')
   const summaryPeriod = useMemo(
-    () => summaryPeriodOf(filter.summaryFrom, filter.summaryTo, today),
+    () => resolveSummaryPeriod(filter.summaryFrom, filter.summaryTo, today),
     [filter.summaryFrom, filter.summaryTo, today]
   )
   const membersKey = filter.members.join(',')
@@ -759,10 +764,15 @@ export default function App() {
   const showGantt = useCallback(
     ({ assigneeId, scope }: GanttTarget) => {
       const base = { assigneeIds: [assigneeId], view: 'gantt' as const }
+      // 欄から移るときは、欄の件数と同じ一覧が見えるよう、ステータスとキーワードを外して
+      // 完了した課題も出す。キーワードは取得へ間を置いて反映するため、その値も合わせて空にする。
+      const sameAsCell = { ...base, statusNames: [], keyword: '', includeClosed: true }
       if (scope === 'release') {
-        patchFilter({ ...base, releases: summaryTokensKey.split(',') })
+        setDebouncedKeyword('')
+        patchFilter({ ...sameAsCell, releases: summaryTokensKey.split(',') })
       } else if (scope === 'period') {
-        patchFilter({ ...base, from: summaryPeriod.from, to: summaryPeriod.to })
+        setDebouncedKeyword('')
+        patchFilter({ ...sameAsCell, from: summaryPeriod.from, to: summaryPeriod.to })
       } else {
         patchFilter(base)
       }
@@ -837,11 +847,13 @@ export default function App() {
         </div>
       </div>
 
-      {loadError ? (
-        <p className={styles.error} role="alert">
-          {loadError}
-        </p>
-      ) : null}
+      {[loadError, releasesError]
+        .filter((message) => message !== null)
+        .map((message) => (
+          <p key={message} className={styles.error} role="alert">
+            {message}
+          </p>
+        ))}
 
       {truncated ? (
         <output className={styles.warning}>

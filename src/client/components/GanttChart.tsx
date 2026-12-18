@@ -250,6 +250,7 @@ export function GanttChart({
               onToggle={toggleGroup}
               progressMilestones={releaseMode ? releaseMilestones : null}
               showClosed={showClosed}
+              narrowed={filter.statusNames.length > 0 || filter.keyword.trim() !== ''}
               childIndex={childIndex}
               expanded={expanded}
               onToggleChildren={toggleChildren}
@@ -342,6 +343,7 @@ function GroupSection({
   onToggle,
   progressMilestones,
   showClosed,
+  narrowed,
   ...rowProps
 }: RowProps & {
   group: GanttGroup
@@ -354,6 +356,8 @@ function GroupSection({
   progressMilestones: Readonly<Record<string, string>> | null
   /** 完了した課題の行を出すかどうか。見出しの数には常に含める。 */
   showClosed: boolean
+  /** ステータスかキーワードで絞っているか。見出しに完了数を出さない。 */
+  narrowed: boolean
 }) {
   const isCollapsed = collapsed.has(group.key)
   const issues = showClosed ? group.issues : group.issues.filter((issue) => !issue.isClosed)
@@ -391,6 +395,7 @@ function GroupSection({
               group={group}
               today={rowProps.today}
               milestones={group.releaseDate ? progressMilestones[group.releaseDate] : undefined}
+              narrowed={narrowed}
             />
           ) : null}
         </div>
@@ -406,6 +411,7 @@ function GroupSection({
               onToggle={onToggle}
               progressMilestones={progressMilestones}
               showClosed={showClosed}
+              narrowed={narrowed}
               {...rowProps}
             />
           ))}
@@ -432,11 +438,26 @@ function GroupSection({
  * すぐ右に貼り付けて、横にスクロールしても読めるようにする。
  * リリース日の段には残り日数と進捗を、それ以外の段には担当者ごとの量を比べる数字を出す。
  */
-function GroupProgress({ group, today, milestones }: { group: GanttGroup; today: string; milestones?: string }) {
+function GroupProgress({
+  group,
+  today,
+  milestones,
+  narrowed
+}: {
+  group: GanttGroup
+  today: string
+  milestones?: string
+  /**
+   * ステータスかキーワードで絞っているか。絞っていると完了した課題を取得しないことがあり、
+   * 「完了 / 全」と進み具合が実際より低く出るため、その間は出さない。
+   */
+  narrowed: boolean
+}) {
   const { progress, releaseDate } = group
   const percent = progress.total > 0 ? Math.round((progress.closed / progress.total) * 100) : 0
   // 完了していない課題だけの合計。リリース全体の見積もりと読まれないよう「残り」と付ける。
   const hours = `残り予定 ${formatHours(progress.estimatedHours)}${progress.missingEstimates > 0 ? `（未入力 ${progress.missingEstimates}）` : ''}`
+  const showCompletion = !narrowed
   return (
     <div className={styles.groupProgress} data-testid="group-progress">
       {releaseDate ? (
@@ -445,13 +466,17 @@ function GroupProgress({ group, today, milestones }: { group: GanttGroup; today:
           <span className={styles.daysLeft} data-past={releaseDate < today && progress.remaining > 0}>
             {formatDaysLeft(today, releaseDate)}
           </span>
-          {/* 数字は隣の「完了 / 全」で読めるため、棒は飾りとして読み上げから外す。 */}
-          <span className={styles.progressBar} aria-hidden="true">
-            <span className={styles.progressFill} style={{ width: `${percent}%` }} />
-          </span>
-          <span>
-            完了 {progress.closed} / 全 {progress.total}
-          </span>
+          {showCompletion ? (
+            <>
+              {/* 数字は隣の「完了 / 全」で読めるため、棒は飾りとして読み上げから外す。 */}
+              <span className={styles.progressBar} aria-hidden="true">
+                <span className={styles.progressFill} style={{ width: `${percent}%` }} />
+              </span>
+              <span>
+                完了 {progress.closed} / 全 {progress.total}
+              </span>
+            </>
+          ) : null}
         </>
       ) : null}
       <span>
@@ -462,7 +487,10 @@ function GroupProgress({ group, today, milestones }: { group: GanttGroup; today:
       ) : null}
       {progress.overdue > 0 ? <span className={styles.overdueBadge}>遅延 {progress.overdue}</span> : null}
       <span className={styles.groupCount}>{hours}</span>
-      {releaseDate ? null : <span className={styles.groupCount}>完了 {progress.closed}</span>}
+      {releaseDate || !showCompletion ? null : <span className={styles.groupCount}>完了 {progress.closed}</span>}
+      {showCompletion ? null : (
+        <span className={styles.groupCount}>ステータス・キーワードで絞り込み中のため、完了数は出しません</span>
+      )}
       {milestones ? <span className={styles.groupCount}>{milestones}</span> : null}
     </div>
   )

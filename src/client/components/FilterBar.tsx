@@ -8,7 +8,7 @@ import {
   nextReleaseDates,
   parseReleaseTokens
 } from '../../shared/release'
-import { shiftWeek, summaryWeek } from '../../shared/summary-period'
+import { resolveSummaryPeriod, shiftWeek } from '../../shared/summary-period'
 import type {
   GroupBy,
   MemberSummary,
@@ -177,17 +177,12 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
  */
 function SummaryControls({ filter, onChange, projects, members, releases, today, loading }: Omit<Props, 'statuses'>) {
   const isDefaultPeriod = filter.summaryFrom === ''
-  const thisWeek = summaryWeek(today)
-  const period = isDefaultPeriod ? thisWeek : { from: filter.summaryFrom, to: filter.summaryTo }
+  const period = resolveSummaryPeriod(filter.summaryFrom, filter.summaryTo, today)
   const periodHint = isDefaultPeriod ? '指定しないときは、今週（土曜〜金曜）で数えます' : undefined
-  // 今週に戻ったら指定なしにする。日付を残すと、そのブックマークが来週も同じ週を開いてしまう。
+  // 今週に戻ったときに指定を外すのは `applyFilterPatch` が受け持つ。
   const goWeek = (weeks: number) => {
     const target = shiftWeek(period, weeks)
-    onChange(
-      target.from === thisWeek.from
-        ? { summaryFrom: '', summaryTo: '' }
-        : { summaryFrom: target.from, summaryTo: target.to }
-    )
+    onChange({ summaryFrom: target.from, summaryTo: target.to })
   }
   return (
     <>
@@ -238,8 +233,9 @@ function SummaryControls({ filter, onChange, projects, members, releases, today,
       <fieldset className={styles.zoomField}>
         <legend className={styles.zoomLabel}>週</legend>
         <div className={styles.zoomGroup}>
+          {/* 矢印は飾りなので読み上げから外す。「左向き山括弧」と読まれるため。 */}
           <button type="button" className={styles.zoomButton} onClick={() => goWeek(-1)}>
-            ‹ 先週
+            <span aria-hidden="true">‹ </span>先週
           </button>
           <button
             type="button"
@@ -250,7 +246,7 @@ function SummaryControls({ filter, onChange, projects, members, releases, today,
             今週
           </button>
           <button type="button" className={styles.zoomButton} onClick={() => goWeek(1)}>
-            来週 ›
+            来週<span aria-hidden="true"> ›</span>
           </button>
         </div>
       </fieldset>

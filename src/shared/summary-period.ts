@@ -23,6 +23,15 @@ export function summaryWeek(dateKey: string): Period {
 }
 
 /**
+ * サマリーが数える期間。指定が無ければ（`from` が空なら）今日を含む週。
+ *
+ * 絞り込みの欄に出す期間と、集計する期間を同じ規則で決めるため、ここにまとめる。
+ */
+export function resolveSummaryPeriod(from: string, to: string, today: string): Period {
+  return from === '' ? summaryWeek(today) : { from, to }
+}
+
+/**
  * 期間の開始日を含む週から、`weeks` 週ずらした週。
  *
  * 月単位など週でない期間を出しているときも、まず開始日を含む週にそろえてからずらす。

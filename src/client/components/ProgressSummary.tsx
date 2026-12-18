@@ -220,7 +220,14 @@ function ProgressCell({ progress, label, onClick }: CellProps) {
   }
   return (
     <td className={styles.sep}>
-      <button type="button" className={styles.cellButton} onClick={onClick} title={label} aria-label={label}>
+      <button
+        type="button"
+        className={styles.cellButton}
+        onClick={onClick}
+        title={label}
+        // 名前を差し替えると中身の件数が読まれなくなるため、件数も名前に含める。
+        aria-label={`${label}（完了 ${progress.closed} / 全 ${progress.total}）`}
+      >
         {content}
       </button>
     </td>

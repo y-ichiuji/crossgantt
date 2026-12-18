@@ -101,7 +101,7 @@ export type GroupBy = 'assignee' | 'project' | 'milestone' | 'category' | 'relea
 /** タイムラインのズームレベル。 */
 export type Zoom = 'day' | 'week' | 'month'
 
-/** 画面の表示形式。ガントチャートか、リリースごとの集計か。 */
+/** 画面の表示形式。ガントチャートか、見ているメンバーの進み具合を並べるサマリーか。 */
 export type ViewMode = 'gantt' | 'summary'
 
 /** 表示条件。URL クエリパラメータと 1:1 で対応する。 */
@@ -129,7 +129,7 @@ export type ViewFilter = {
   includeClosed: boolean
   includeNoDate: boolean
   /**
-   * 絞り込むリリース。`next`（今日以降で最も近いリリース）か、リリースの期限日（yyyy-MM-dd）。
+   * 絞り込むリリース。`next`（今日以降で最も近いリリースと、期限を過ぎても終わっていないリリース）か、リリースの期限日（yyyy-MM-dd）。
    *
    * 空なら絞り込まない。`next` は表示するたびに選び直すため、同じ URL のまま
    * 毎週の朝会で次のリリースを開ける。

@@ -92,9 +92,9 @@ describe('ProgressSummary', () => {
     expect(rows).toHaveLength(3)
     expect(within(rows[0]).getByText('山田太郎')).toBeDefined()
     expect(
-      within(rows[0]).getByRole('button', { name: '山田太郎 の次のマイルストーンの課題をガントで見る' }).textContent
+      within(rows[0]).getByRole('button', { name: /^山田太郎 の次のマイルストーンの課題をガントで見る（/u }).textContent
     ).toBe('1 / 3')
-    expect(within(rows[0]).getByRole('button', { name: '山田太郎 の今週の課題をガントで見る' }).textContent).toBe(
+    expect(within(rows[0]).getByRole('button', { name: /^山田太郎 の今週の課題をガントで見る（/u }).textContent).toBe(
       '1 / 3'
     )
     expect(within(rows[1]).getByText('佐藤花子')).toBeDefined()
@@ -121,9 +121,9 @@ describe('ProgressSummary', () => {
 
   it('欄と名前を押すと、どの範囲で絞るかを添えて担当者を渡す', async () => {
     const { user, onShowGantt } = setup()
-    await user.click(screen.getByRole('button', { name: '佐藤花子 の次のマイルストーンの課題をガントで見る' }))
+    await user.click(screen.getByRole('button', { name: /^佐藤花子 の次のマイルストーンの課題をガントで見る（/u }))
     expect(onShowGantt).toHaveBeenLastCalledWith({ assigneeId: 20, scope: 'release' })
-    await user.click(screen.getByRole('button', { name: '佐藤花子 の今週の課題をガントで見る' }))
+    await user.click(screen.getByRole('button', { name: /^佐藤花子 の今週の課題をガントで見る（/u }))
     expect(onShowGantt).toHaveBeenLastCalledWith({ assigneeId: 20, scope: 'period' })
     await user.click(screen.getByRole('button', { name: /佐藤花子$/u }))
     expect(onShowGantt).toHaveBeenLastCalledWith({ assigneeId: 20, scope: 'assignee' })
