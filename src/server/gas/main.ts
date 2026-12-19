@@ -57,7 +57,6 @@ export function doGet(event?: GoogleAppsScript.Events.DoGet): GoogleAppsScript.H
   issueNonce(context.store, nonce, context.now())
 
   const bootstrap: Bootstrap = {
-    webAppUrl: settings.webAppUrl,
     query,
     configured: settings.oauth !== null,
     clientId: settings.oauth?.clientId ?? '',

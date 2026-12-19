@@ -117,7 +117,7 @@ describe('バーの描画', () => {
   })
 
   it('日付の無い課題はマイルストーンの期限日のマーカーとして描き、日付未設定には数えない', () => {
-    setup([makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-20' })], { includeNoDate: true })
+    setup([makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-20'] })], { includeNoDate: true })
     const bar = document.querySelector('[data-testid="gantt-bar"]')
     expect(bar?.getAttribute('data-kind')).toBe('milestone-marker')
     expect(bar?.getAttribute('aria-label')).toContain('マイルストーン期限 9/20')
@@ -125,7 +125,7 @@ describe('バーの描画', () => {
   })
 
   it('マイルストーンの期限日が表示期間の外なら、日付未設定の一覧へ回す', () => {
-    setup([makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2027-03-31' })], { includeNoDate: true })
+    setup([makeIssue({ startDate: null, dueDate: null, releaseDates: ['2027-03-31'] })], { includeNoDate: true })
     expect(document.querySelector('[data-testid="gantt-bar"]')).toBeNull()
     expect(screen.getByRole('button', { name: /日付未設定の課題 1件/u })).toBeDefined()
   })
@@ -497,7 +497,7 @@ describe('子課題の開閉', () => {
 
   it('表示期間の外にある子課題はバーを描かず、印を付けた行として出す', async () => {
     // 期間の端へ寄せて描くと、そこが期日であるかのように見えてしまう。
-    const outside = makeIssue({ ...CHILD, startDate: null, dueDate: null, milestoneDueDate: '2027-03-31' })
+    const outside = makeIssue({ ...CHILD, startDate: null, dueDate: null, releaseDates: ['2027-03-31'] })
     const { user } = setup([PARENT, outside], { includeNoDate: true })
     await user.click(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }))
     expect(document.querySelectorAll('[data-testid="gantt-bar"]')).toHaveLength(1)

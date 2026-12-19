@@ -332,13 +332,16 @@ function planPages(queries: IssueQuery[], counts: BacklogCountResponse[]): PageP
       continue
     }
 
-    const noDateOnly = queries[queryIndex].kind === 'noDate'
+    // マイルストーンでの補いも、日付の無い課題を拾うためだけにマイルストーンの全課題を
+    // 走査し、日付のある課題は捨てる。日付未設定の走査と同じ上限と印にする。
+    const { kind } = queries[queryIndex]
+    const noDateOnly = kind === 'noDate' || kind === 'milestone'
     const neededPages = Math.ceil(count / PAGE_SIZE)
     const limit = noDateOnly ? MAX_PAGES_FOR_NO_DATE : MAX_PAGES_PER_QUERY
     const pages = Math.min(neededPages, limit)
     if (neededPages > pages) {
-      // 日付条件なしのクエリの件数はプロジェクトの全課題なので、ほぼ必ず上限を
-      // 超える。これを「表示期間の課題を取り切れなかった」と同じ印にすると、
+      // 日付条件なしのクエリの件数はプロジェクトやマイルストーンの全課題なので、上限を
+      // 超えやすい。これを「表示期間の課題を取り切れなかった」と同じ印にすると、
       // 実際には取り切れているのに「期間を絞り込んでください」と案内し続ける
       // ことになる（しかもこのクエリは期間を絞っても縮まない）。別の印にする。
       if (noDateOnly) {
@@ -360,23 +363,11 @@ function planPages(queries: IssueQuery[], counts: BacklogCountResponse[]): PageP
 }
 
 /**
- * マイルストーンの期限日のうち、いちばん早いもの。どれにも期限が無ければ null。
+ * マイルストーンの期限日を、重複を除いて昇順に並べる。期限の無いものは除く。
  *
- * 課題には複数のマイルストーンを付けられる。最初に来る期限を守れなければ
- * その時点で遅れているため、早いほうを採る。
+ * 課題には複数のマイルストーンを付けられる。日付の無い課題を表示するときは先頭を使う。
+ * 最初に来る期限を守れなければその時点で遅れているため、早いほうを採る。
  */
-function earliestReleaseDueDate(versions: BacklogVersion[]): string | null {
-  let earliest: string | null = null
-  for (const version of versions) {
-    const due = parseBacklogDate(version.releaseDueDate)
-    if (due && (earliest === null || due < earliest)) {
-      earliest = due
-    }
-  }
-  return earliest
-}
-
-/** マイルストーンの期限日を、重複を除いて昇順に並べる。期限の無いものは除く。 */
 function releaseDatesOf(versions: BacklogVersion[]): string[] {
   const dates = new Set<string>()
   for (const version of versions) {
@@ -410,7 +401,6 @@ export function normalizeIssue(space: string, projectKeys: Record<number, string
     actualHours: issue.actualHours ?? null,
     parentIssueId: issue.parentIssueId ?? null,
     milestoneNames: (issue.milestone ?? []).map((version) => version.name),
-    milestoneDueDate: earliestReleaseDueDate(issue.milestone ?? []),
     releaseDates: releaseDatesOf(issue.milestone ?? []),
     categoryNames: (issue.category ?? []).map((category) => category.name)
   }

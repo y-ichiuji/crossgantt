@@ -30,7 +30,6 @@ export function makeIssue(overrides: Partial<GanttIssue> = {}): GanttIssue {
     actualHours: 3,
     parentIssueId: null,
     milestoneNames: ['v1.0'],
-    milestoneDueDate: null,
     releaseDates: [],
     categoryNames: ['設計'],
     ...overrides

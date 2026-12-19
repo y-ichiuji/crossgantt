@@ -89,22 +89,6 @@ describe('normalizeIssue', () => {
     })
   })
 
-  it('マイルストーンの期限日はいちばん早いものを残す', () => {
-    const version = { projectId: 100, startDate: null, archived: false }
-    const issue = normalizeIssue(
-      SPACE,
-      {},
-      makeRawIssue({
-        milestone: [
-          { ...version, id: 5, name: 'v1.1', releaseDueDate: '2026-10-30T15:00:00Z' },
-          { ...version, id: 6, name: 'v1.0', releaseDueDate: '2026-09-29T15:00:00Z' },
-          { ...version, id: 7, name: '未定', releaseDueDate: null }
-        ]
-      })
-    )
-    expect(issue.milestoneDueDate).toBe('2026-09-30')
-  })
-
   it('リリース日はマイルストーンの期限日を重複なく昇順に並べ、期限の無いものは除く', () => {
     const version = { projectId: 100, startDate: null, archived: false }
     const issue = normalizeIssue(
@@ -122,9 +106,9 @@ describe('normalizeIssue', () => {
     expect(issue.releaseDates).toEqual(['2026-09-30', '2026-10-31'])
   })
 
-  it('期限のあるマイルストーンが無ければ期限日は null', () => {
-    expect(normalizeIssue(SPACE, {}, makeRawIssue()).milestoneDueDate).toBeNull()
-    expect(normalizeIssue(SPACE, {}, makeRawIssue({ milestone: null })).milestoneDueDate).toBeNull()
+  it('期限のあるマイルストーンが無ければリリース日は空', () => {
+    expect(normalizeIssue(SPACE, {}, makeRawIssue()).releaseDates).toEqual([])
+    expect(normalizeIssue(SPACE, {}, makeRawIssue({ milestone: null })).releaseDates).toEqual([])
   })
 
   it('プロジェクトキーが未知なら課題キーから導出する', () => {
@@ -335,15 +319,23 @@ describe('fetchGanttIssues', () => {
     }
   })
 
-  it('マイルストーンのクエリを取り切れなければ truncated を立てる', () => {
-    const { client } = createClient((url) =>
+  it('期間内マイルストーンでの補いは、日付未設定の走査と同じ上限と印で打ち切る', () => {
+    // 日付の無い課題を拾うためだけにマイルストーンの全課題を走査し、日付のある課題は捨てる。
+    // 25 ページまで使うとレート制限を無駄に消費し、期間の課題は取り切れているのに
+    // 「期間を絞り込んでください」と案内してしまう。
+    const { stub, client } = createClient((url) =>
       url.pathname.endsWith('/issues/count') ? { count: url.searchParams.has('milestoneId[]') ? 100_000 : 0 } : []
     )
 
     const result = fetchGanttIssues(client, {}, params({ milestoneIds: [5] }))
 
-    expect(result.truncated).toBe(true)
-    expect(result.noDateTruncated).toBe(false)
+    const milestonePages = stub.requests.filter((request) => {
+      const url = new URL(request.url)
+      return url.pathname.endsWith('/issues') && url.searchParams.has('milestoneId[]')
+    })
+    expect(milestonePages).toHaveLength(MAX_PAGES_FOR_NO_DATE)
+    expect(result.truncated).toBe(false)
+    expect(result.noDateTruncated).toBe(true)
   })
 
   it('日付未設定のクエリは新しい順に、専用の上限までしか走査しない', () => {

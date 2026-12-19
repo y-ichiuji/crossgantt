@@ -25,17 +25,11 @@ export type GanttIssue = {
   parentIssueId: number | null
   milestoneNames: string[]
   /**
-   * 付いているマイルストーンの期限日のうち、いちばん早いもの（yyyy-MM-dd）。
-   * 期限の設定されたマイルストーンが無ければ null。
-   *
-   * 課題自身に開始日も期限日も無いときだけ、この日で表示する。
-   */
-  milestoneDueDate: string | null
-  /**
    * 付いているマイルストーンの期限日（yyyy-MM-dd）を、重複を除いて昇順に並べたもの。
    *
    * プロジェクトをまたいで期限日が同じマイルストーンを 1 つの「リリース」として扱うため、
    * リリースでの絞り込みとグルーピングはこの値で行う。期限の無いマイルストーンは含まない。
+   * 課題自身に開始日も期限日も無いときは、先頭（いちばん早い期限日）で表示する。
    */
   releaseDates: string[]
   categoryNames: string[]
@@ -223,13 +217,6 @@ export type ApiEnvelope =
  * ここでサーバーから受け取る。
  */
 export type Bootstrap = {
-  /**
-   * Web アプリの URL（/exec）。取得できない場合は空文字。
-   *
-   * 共有用の URL を組み立てるために渡していたが、URL 共有の機能を廃止したため
-   * クライアントでは使っていない。
-   */
-  webAppUrl: string
   /** 初期表示条件のクエリ文字列（`?` は含まない）。 */
   query: string
   /** OAuth のクライアント ID とシークレットが設定済みかどうか。 */

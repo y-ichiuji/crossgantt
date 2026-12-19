@@ -307,6 +307,8 @@ x 座標は `left = (startDate - rangeStart) / dayMs * pxPerDay`、`width = (due
 
 暴走防止のため 1 クエリあたり 25 ページ（2,500 件）を上限とし、打ち切った場合は UI に「件数が多いため一部のみ表示しています」と明示します。**黙って切り捨てないこと**を設計上の要件とします。
 
+日付未設定の走査と、マイルストーンの期限日での補いは、日付の無い課題を拾うためだけにプロジェクトやマイルストーンの全課題を走査し、日付のある課題は捨てます。この 2 つは作成日の新しい順に 5 ページ（500 件）までとし、打ち切った場合は「日付未設定の課題は新しいものから一部のみ拾っています」と別に案内します。期間を絞っても縮まない走査なので、期間の打ち切りと同じ案内にしないためです。
+
 ### 7.4 レート制限への対応
 
 Backlog API のレート制限は Read / Update / **Search** / Icon の 4 区分に分かれており、区分ごとに 1 分あたりの上限があります。上限値はプラン（Free / 有料）によって異なるため、ハードコードせず `GET /api/v2/rateLimit` で取得します。公式ドキュメントの例では Search が 150 req/min となっています。
@@ -416,8 +418,7 @@ type GanttIssue = {
   actualHours: number | null
   parentIssueId: number | null
   milestoneNames: string[]
-  milestoneDueDate: string | null // yyyy-MM-dd。マイルストーンの期限日のうち最も早いもの。課題自身に日付が無いときの表示に使う
-  releaseDates: string[] // yyyy-MM-dd。マイルストーンの期限日を重複なく昇順に。リリースでの絞り込みとグルーピングに使う
+  releaseDates: string[] // yyyy-MM-dd。マイルストーンの期限日を重複なく昇順に。リリースでの絞り込みとグルーピングに使い、課題自身に日付が無いときは先頭（最も早いもの）で表示する
   categoryNames: string[]
   isOverdue: boolean // dueDate（無ければ上のマイルストーンの期限日）< today && !isClosed
 }

@@ -51,7 +51,6 @@ export function loadBootstrap(): Bootstrap {
     return cached
   }
   cached = readInjected() ?? {
-    webAppUrl: '',
     query: currentSearch(),
     configured: false,
     clientId: '',

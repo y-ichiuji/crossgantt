@@ -53,7 +53,6 @@ function makeIssue(overrides: Partial<GanttIssue> = {}): GanttIssue {
     actualHours: null,
     parentIssueId: null,
     milestoneNames: [],
-    milestoneDueDate: null,
     releaseDates: [],
     categoryNames: [],
     ...overrides
@@ -90,13 +89,13 @@ describe('resolveBar', () => {
   })
 
   it('日付が無くマイルストーンに期限があれば、その日のマーカーになる', () => {
-    const bar = resolveBar(makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' }), TODAY)
+    const bar = resolveBar(makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-30'] }), TODAY)
     expect(bar).toEqual({ kind: 'milestone-marker', start: '2026-09-30', end: '2026-09-30' })
   })
 
   it('課題自身に日付があればマイルストーンの期限日は使わない', () => {
-    expect(resolveBar(makeIssue({ startDate: null, milestoneDueDate: '2026-09-30' }), TODAY)?.kind).toBe('due-marker')
-    expect(resolveBar(makeIssue({ dueDate: null, milestoneDueDate: '2026-09-30' }), TODAY)?.kind).toBe('open-ended')
+    expect(resolveBar(makeIssue({ startDate: null, releaseDates: ['2026-09-30'] }), TODAY)?.kind).toBe('due-marker')
+    expect(resolveBar(makeIssue({ dueDate: null, releaseDates: ['2026-09-30'] }), TODAY)?.kind).toBe('open-ended')
   })
 })
 
@@ -118,13 +117,13 @@ describe('isOverdue', () => {
   })
 
   it('日付が無い課題はマイルストーンの期限日で判定する', () => {
-    const issue = makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-09' })
+    const issue = makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-09'] })
     expect(isOverdue(issue, TODAY)).toBe(true)
     expect(isOverdue({ ...issue, isClosed: true }, TODAY)).toBe(false)
   })
 
   it('開始日だけの課題はマイルストーンの期限日では判定しない', () => {
-    expect(isOverdue(makeIssue({ dueDate: null, milestoneDueDate: '2026-09-09' }), TODAY)).toBe(false)
+    expect(isOverdue(makeIssue({ dueDate: null, releaseDates: ['2026-09-09'] }), TODAY)).toBe(false)
   })
 })
 
@@ -135,7 +134,7 @@ describe('hasNoDate', () => {
   })
 
   it('課題自身の日付だけを見る（マイルストーンの期限日は問わない）', () => {
-    expect(hasNoDate(makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' }))).toBe(true)
+    expect(hasNoDate(makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-30'] }))).toBe(true)
   })
 })
 
@@ -159,8 +158,8 @@ describe('filterByRange', () => {
 
   it('マイルストーンの期限日が期間内なら日付の無い課題も残す', () => {
     const milestone = [
-      makeIssue({ id: 5, startDate: null, dueDate: null, milestoneDueDate: '2026-09-20' }),
-      makeIssue({ id: 6, startDate: null, dueDate: null, milestoneDueDate: '2026-10-20' })
+      makeIssue({ id: 5, startDate: null, dueDate: null, releaseDates: ['2026-09-20'] }),
+      makeIssue({ id: 6, startDate: null, dueDate: null, releaseDates: ['2026-10-20'] })
     ]
     const result = filterByRange(milestone, '2026-09-01', '2026-09-30', TODAY)
     expect(result.map((issue) => issue.id)).toEqual([5])
@@ -180,11 +179,9 @@ describe('formatPeriod', () => {
   })
 
   it('日付の無い課題はマイルストーンの期限日を出し、開始日だけの課題には使わない', () => {
-    const milestoneDueDate = '2026-09-30'
-    expect(formatPeriod(makeIssue({ startDate: null, dueDate: null, milestoneDueDate }))).toBe(
-      'マイルストーン期限 9/30'
-    )
-    expect(formatPeriod(makeIssue({ dueDate: null, milestoneDueDate }))).toBe('9/1 〜 (期限未設定)')
+    const releaseDates = ['2026-09-30']
+    expect(formatPeriod(makeIssue({ startDate: null, dueDate: null, releaseDates }))).toBe('マイルストーン期限 9/30')
+    expect(formatPeriod(makeIssue({ dueDate: null, releaseDates }))).toBe('9/1 〜 (期限未設定)')
   })
 })
 
@@ -237,7 +234,7 @@ describe('groupIssues', () => {
     const groups = groupIssues(
       [
         makeIssue({ id: 1, issueKey: 'PJA-1', startDate: null, dueDate: '2026-09-25' }),
-        makeIssue({ id: 2, issueKey: 'PJA-2', startDate: null, dueDate: null, milestoneDueDate: '2026-09-12' })
+        makeIssue({ id: 2, issueKey: 'PJA-2', startDate: null, dueDate: null, releaseDates: ['2026-09-12'] })
       ],
       ['project'],
       TODAY
@@ -705,8 +702,8 @@ describe('期間で数える課題', () => {
 
   it('日付の無い課題は、マイルストーンの有無に関係なく期限日で代えて数える', () => {
     const issues = [
-      makeIssue({ id: 1, startDate: null, dueDate: null, milestoneDueDate: '2026-09-16' }),
-      makeIssue({ id: 2, startDate: null, dueDate: null, milestoneDueDate: '2026-10-16' }),
+      makeIssue({ id: 1, startDate: null, dueDate: null, releaseDates: ['2026-09-16'] }),
+      makeIssue({ id: 2, startDate: null, dueDate: null, releaseDates: ['2026-10-16'] }),
       makeIssue({ id: 3, startDate: null, dueDate: null })
     ]
     expect(ids(issues)).toEqual([1])

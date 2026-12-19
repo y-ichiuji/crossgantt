@@ -260,6 +260,7 @@ export default function App() {
    * 前のページの一覧を別の意味で読まないよう、ページが違えば使わない。
    */
   const [results, setResults] = useState<FetchResults>({ view: 'gantt', lists: [] })
+  const { hidden: filterHidden, handleScroll, show: showFilter } = useHideOnScroll()
   const [truncated, setTruncated] = useState(false)
   const [noDateTruncated, setNoDateTruncated] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -652,6 +653,7 @@ export default function App() {
       // 取得中に条件が変わってここへ来ることがある。下ろさずに戻ると
       // 読み込み中の表示のまま固まり、再読込ボタンも絞り込みも押せなくなる。
       setLoading(false)
+      showFilter()
       return
     }
     if (releasePending) {
@@ -685,13 +687,17 @@ export default function App() {
         // 読み込み中なのに完了扱いになり、再読込ボタンが押せてしまう。
         if (!controller.signal.aborted) {
           setLoading(false)
+          // 畳んだ絞り込みを戻すきっかけはスクロールだけなので、内容が入れ替わったら表示へ戻す。
+          // 取得中にスクロールして畳み、届いた結果が空やスクロールできない高さだと、
+          // 絞り込みもページの切り替えも再読込も押せないまま固まるため。
+          showFilter()
         }
       }
     }
     void run()
 
     return () => controller.abort()
-  }, [viewer, filter.view, projectIdsKey, requests, reloadToken, reportError, releasePending])
+  }, [viewer, filter.view, projectIdsKey, requests, reloadToken, reportError, releasePending, showFilter])
 
   const { issues, milestoneIssues, periodIssues } = pageIssues(results, filter.view)
 
@@ -756,7 +762,6 @@ export default function App() {
     }))
   }, [projects, releases])
 
-  const { hidden: filterHidden, handleScroll } = useHideOnScroll()
   const filterAreaRef = useRef<HTMLDivElement>(null)
   const handleChartScroll = useCallback(
     (position: ScrollPosition) => handleScroll(position, filterAreaRef.current?.offsetHeight ?? 0),
@@ -765,8 +770,6 @@ export default function App() {
 
   // サマリーの表を押したら、その担当者で絞ったガントへ移る。マイルストーンの欄ならそのマイルストーンで、
   // 期間の欄ならその期間で絞る。名前ならガントで選んでいるマイルストーンと期間のまま移る。
-  // 移った先は先頭から表示され、スクロールできない高さだと畳んだ絞り込みを
-  // 戻すきっかけが来ないため、先頭へ戻ったものとして表示に戻しておく。
   const showGantt = useCallback(
     ({ assigneeId, scope }: GanttTarget) => {
       const base = { assigneeIds: [assigneeId], view: 'gantt' as const }
@@ -783,9 +786,8 @@ export default function App() {
       } else {
         patchFilter(base)
       }
-      handleScroll({ scrollTop: 0, scrollRange: 0 }, 0)
     },
-    [patchFilter, handleScroll, summaryTokensKey, summaryPeriod]
+    [patchFilter, summaryTokensKey, summaryPeriod]
   )
 
   // サマリーで見ているメンバー。名前は一覧が届く前は ID で代える。

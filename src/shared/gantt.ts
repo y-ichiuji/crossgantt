@@ -48,7 +48,7 @@ export function effectiveDueDate(issue: GanttIssue): string | null {
   if (issue.dueDate) {
     return issue.dueDate
   }
-  return issue.startDate ? null : issue.milestoneDueDate
+  return issue.startDate ? null : (issue.releaseDates[0] ?? null)
 }
 
 /**
