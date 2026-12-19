@@ -163,6 +163,11 @@
   font-weight: 600;
 }
 
+/* 今日がリリース日を含む目盛りに当たっても、今日の目印を優先する。 */
+.ticksMinor .tick[data-today='true'][data-release='true'] {
+  color: var(--danger);
+}
+
 .tick {
   position: absolute;
   top: 0;

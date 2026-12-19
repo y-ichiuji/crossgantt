@@ -268,7 +268,8 @@
   height: 6px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--surface-alt);
+  /* 行のホバー色（--surface-alt）に溶けないよう、地の色は面と同じにする。 */
+  background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
@@ -284,7 +285,8 @@
   cursor: pointer;
 }
 
+/* 行のホバーと同じ背景では見分けられないため、枠で押せる欄を示す。 */
 .cellButton:hover {
-  background: var(--surface-alt);
+  box-shadow: inset 0 0 0 1px var(--accent);
   color: var(--accent);
 }

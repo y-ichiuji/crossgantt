@@ -43,6 +43,12 @@
   white-space: nowrap;
 }
 
+/* 押せない間は、ラベルも薄くして操作できないことを示す。 */
+.checkbox:has(input:disabled) {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
 /*
  * グルーピングは「大項目・中項目・小項目」の 3 つで 1 つの設定なので、
  * fieldset でまとめる。枠と余白を消して他のフィールドと高さを揃える。

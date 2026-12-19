@@ -160,6 +160,11 @@ describe('ProgressSummary', () => {
     expect(screen.getByText(/次のマイルストーンにも今週にも課題がありません/u)).toBeDefined()
   })
 
+  it('取得中で課題がまだ無いときは、選択の見直しを促さない', () => {
+    setup({ milestoneIssues: [], periodIssues: [], loading: true })
+    expect(screen.queryByText(/課題がありません/u)).toBeNull()
+  })
+
   it('期限を過ぎたマイルストーンは、残りがあるときだけ超過として目立たせる', () => {
     const done = makeIssue({ id: 6, releaseDates: [SEP_PAST], isClosed: true, statusName: '完了' })
     const open = makeIssue({ id: 7, releaseDates: [SEP_LATE] })

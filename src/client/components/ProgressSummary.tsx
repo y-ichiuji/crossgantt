@@ -454,9 +454,12 @@ export function ProgressSummary({
         </div>
         {rows.length === 0 ? (
           // 0 件のカードと空の表だけでは「進み具合 0」と読めてしまうため、理由を出す。
-          <p className={styles.panelEmpty}>
-            {releaseLabel}にも{periodLabel}にも課題がありません。プロジェクト・メンバーの選択を見直してください。
-          </p>
+          // 取得中は結果がまだ無いだけなので、選択の見直しを促さない。
+          loading ? null : (
+            <p className={styles.panelEmpty}>
+              {releaseLabel}にも{periodLabel}にも課題がありません。プロジェクト・メンバーの選択を見直してください。
+            </p>
+          )
         ) : (
           <MemberTable
             rows={rows}
