@@ -375,13 +375,30 @@ function patchSummaryRange(
     return NO_RANGE_SUMMARY
   }
   const thisWeek = summaryWeek(todayKey(now))
-  const range = fillRange(from, to, typedDate(typedFrom), thisWeek)
+  const range = fillRange(from, to, typedDate(typedFrom), summaryFillBase(from, to, thisWeek))
   // 今週と同じ期間になったら（週のボタンで戻った、日付を手で入れたのどちらでも）指定を外す。
   // 日付を残すと、そのブックマークが翌週も同じ週を開いてしまう。
   if (range.from === thisWeek.from && range.to === thisWeek.to) {
     return NO_RANGE_SUMMARY
   }
   return { summaryFrom: range.from, summaryTo: range.to }
+}
+
+/**
+ * サマリーの期間の空いた側を埋める週。
+ *
+ * 今週で埋めるのが基本だが、入れた日付が今週を越えると逆転して 1 日に縮んでしまう。
+ * そのときは入れた日付を含む週で埋める（来週の土曜を開始に入れたら、来週の金曜まで）。
+ */
+function summaryFillBase(
+  from: string,
+  to: string,
+  thisWeek: { from: string; to: string }
+): { from: string; to: string } {
+  return {
+    from: to !== '' && to < thisWeek.from ? summaryWeek(to).from : thisWeek.from,
+    to: from !== '' && from > thisWeek.to ? summaryWeek(from).to : thisWeek.to
+  }
 }
 
 /**

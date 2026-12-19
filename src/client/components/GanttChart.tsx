@@ -26,7 +26,9 @@ import {
   formatHours,
   isAwaitingReview,
   RELEASE_MISSING_HINT,
-  RELEASE_MISSING_MESSAGE
+  RELEASE_MISSING_MESSAGE,
+  RELEASE_UNKNOWN_HINT,
+  RELEASE_UNKNOWN_MESSAGE
 } from '../../shared/release'
 import type { GanttIssue, Holiday, ViewFilter } from '../../shared/types'
 import type { ScrollPosition } from '../hide-on-scroll'
@@ -62,6 +64,8 @@ type Props = {
   releaseMilestones?: Readonly<Record<string, string>>
   /** 目盛りに印を付けるリリース。選択中のプロジェクトにあるものすべて。 */
   releaseMarks?: readonly ReleaseMark[]
+  /** マイルストーンの一覧を取得できなかったか。「次回」が何にも当たらない原因の出し分けに使う。 */
+  releasesFailed?: boolean
 }
 
 /** 行の高さ（px）。CSS 側の値と合わせること。 */
@@ -81,7 +85,8 @@ export function GanttChart({
   onScrollPosition,
   releaseDates = NO_DATES,
   releaseMilestones = NO_MILESTONES,
-  releaseMarks = NO_MARKS
+  releaseMarks = NO_MARKS,
+  releasesFailed = false
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   // 子課題を開いている行。キーは `IssueBranch` の `rowKey`。
@@ -147,7 +152,13 @@ export function GanttChart({
   const hideTooltip = () => setTooltip(null)
 
   if (dated.length === 0 && undated.length === 0) {
-    return <EmptyState releaseMode={releaseMode} releaseSelected={filter.releases.length > 0} />
+    return (
+      <EmptyState
+        releaseMode={releaseMode}
+        releaseSelected={filter.releases.length > 0}
+        releasesFailed={releasesFailed}
+      />
+    )
   }
 
   return (
@@ -302,7 +313,15 @@ type RowProps = {
 }
 
 /** 行が 1 つも無いときの案内。何で絞っているかによって、見直すべき条件が違う。 */
-function EmptyState({ releaseMode, releaseSelected }: { releaseMode: boolean; releaseSelected: boolean }) {
+function EmptyState({
+  releaseMode,
+  releaseSelected,
+  releasesFailed
+}: {
+  releaseMode: boolean
+  releaseSelected: boolean
+  releasesFailed: boolean
+}) {
   if (releaseMode) {
     return (
       <div className={styles.empty}>
@@ -315,8 +334,8 @@ function EmptyState({ releaseMode, releaseSelected }: { releaseMode: boolean; re
   if (releaseSelected) {
     return (
       <div className={styles.empty}>
-        <p>{RELEASE_MISSING_MESSAGE}</p>
-        <p className={styles.emptyHint}>{RELEASE_MISSING_HINT}</p>
+        <p>{releasesFailed ? RELEASE_UNKNOWN_MESSAGE : RELEASE_MISSING_MESSAGE}</p>
+        <p className={styles.emptyHint}>{releasesFailed ? RELEASE_UNKNOWN_HINT : RELEASE_MISSING_HINT}</p>
       </div>
     )
   }

@@ -14,7 +14,7 @@
 import { diffDays, isDateKey } from '../shared/date'
 import { encodeNameList, MAX_RANGE_DAYS, parseBool, parseIdList, parseNameList } from '../shared/filter'
 import { MAX_ICONS_PER_CALL } from '../shared/icons'
-import { NEXT_RELEASE, parseReleaseTokens } from '../shared/release'
+import { MAX_RELEASES } from '../shared/release'
 import type {
   ApiEnvelope,
   Holiday,
@@ -384,12 +384,22 @@ function cachedUnfinishedReleases(
 }
 
 /**
+ * 一度に受け付ける期限日の数の上限。
+ *
+ * クライアントは「次回」を、次のリリースと期限を過ぎて残るもの（最大 `MAX_PAST_RELEASES_CHECKED`）へ
+ * 解決してから、日付で選んだもの（最大 `MAX_RELEASES`）と合わせて送る。選べる数で切ると、
+ * 選んだ期限日の課題が黙って欠ける。
+ */
+const MAX_RELEASE_DATES = MAX_RELEASES + MAX_PAST_RELEASES_CHECKED + 1
+
+/**
  * リリースの指定を解釈する。
  *
  * クライアントは `next` を解決してから期限日だけを送る。期限日として読めない値は落とす。
  */
 function parseReleaseDates(value: string | undefined): string[] {
-  return parseReleaseTokens(value?.split(',') ?? []).filter((token) => token !== NEXT_RELEASE)
+  const dates = new Set((value?.split(',') ?? []).map((token) => token.trim()).filter((token) => isDateKey(token)))
+  return [...dates].toSorted().slice(0, MAX_RELEASE_DATES)
 }
 
 /**

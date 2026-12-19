@@ -171,4 +171,21 @@ describe('ProgressSummary', () => {
     expect(daysOf('2026/9/1（火）')).toBe('false')
     expect(daysOf('2026/9/2（水）')).toBe('true')
   })
+
+  it('「次回」に入った期限超過のマイルストーンでも、見ているメンバーの課題が無ければ出さない', () => {
+    setup({ releaseDates: [SEP_PAST, SEP16, SEP30] })
+    expect(screen.queryByRole('article', { name: '2026/9/1（火）' })).toBeNull()
+    expect(screen.getByRole('article', { name: '2026/9/16（水）' })).toBeDefined()
+  })
+
+  it('日付で選んだ期限超過のマイルストーンは、課題が無くても出す', () => {
+    setup({ releaseDates: [SEP_PAST, SEP16], nextRelease: false })
+    expect(screen.getByRole('article', { name: '2026/9/1（火）' })).toBeDefined()
+  })
+
+  it('マイルストーンの一覧を取得できなかったときは、選択の見直しではなく再読込を勧める', () => {
+    setup({ releaseDates: [], releasesFailed: true })
+    expect(screen.queryByText('選んだ期限日に当たるマイルストーンがありません。')).toBeNull()
+    expect(screen.getByText('マイルストーンの一覧を取得できなかったため、課題を数えられません。')).toBeDefined()
+  })
 })

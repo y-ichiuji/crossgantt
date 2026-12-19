@@ -828,7 +828,9 @@ export function releaseTickTitles(
  * 時間が経つほど外れていく。そこで、今日・リリース日・リリースの課題のバーがすべて
  * 入るよう、月の初めから月の終わりまでの範囲を組み立てる。
  *
- * 長すぎる場合は `MAX_RANGE_DAYS` に収まるよう、古い側を切り詰める（バーは端で切れる）。
+ * 長すぎる場合は `MAX_RANGE_DAYS` に収まるよう、今日と期限日を残して課題のバーの側を切り詰める
+ * （バーは端で切れる）。期限日を何年も先に誤入力した課題が 1 件あるだけで、今日と期限日が
+ * 範囲の外へ押し出されないようにするため。
  */
 export function releaseTimelineRange(
   issues: readonly GanttIssue[],
@@ -848,6 +850,8 @@ export function releaseTimelineRange(
   for (const date of releaseDates) {
     widen(date)
   }
+  // 今日と期限日のうち最も遅い日。期間が長すぎるときも、ここまでは必ず残す。
+  const anchor = max
   for (const issue of issues) {
     if (!issue.releaseDates.some((date) => releaseDates.includes(date))) {
       continue
@@ -859,9 +863,10 @@ export function releaseTimelineRange(
     }
   }
   const to = endOfMonth(max)
-  const earliest = addDays(to, -(MAX_RANGE_DAYS - 1))
-  const from = startOfMonth(min)
-  return { from: from < earliest ? earliest : from, to }
+  const earliest = addDays(endOfMonth(anchor), -(MAX_RANGE_DAYS - 1))
+  const from = startOfMonth(min) < earliest ? earliest : startOfMonth(min)
+  const latest = addDays(from, MAX_RANGE_DAYS - 1)
+  return { from, to: to > latest ? latest : to }
 }
 
 /** 土日の帯（日ズームのときのみ意味を持つ）。 */

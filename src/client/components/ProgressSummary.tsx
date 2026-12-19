@@ -8,7 +8,9 @@ import {
   formatMonthDay,
   formatReleaseDate,
   RELEASE_MISSING_HINT,
-  RELEASE_MISSING_MESSAGE
+  RELEASE_MISSING_MESSAGE,
+  RELEASE_UNKNOWN_HINT,
+  RELEASE_UNKNOWN_MESSAGE
 } from '../../shared/release'
 import { describePeriod } from '../../shared/summary-period'
 import type { Period } from '../../shared/summary-period'
@@ -45,6 +47,8 @@ type Props = {
   /** 表の欄か名前を押したとき。その担当者で絞ったガントへ移る。 */
   onShowGantt: (target: GanttTarget) => void
   onScrollPosition?: (position: ScrollPosition) => void
+  /** マイルストーンの一覧を取得できなかったか。「次回」が何にも当たらない原因の出し分けに使う。 */
+  releasesFailed?: boolean
 }
 
 /** 担当者 1 人ぶんの行。 */
@@ -180,14 +184,14 @@ function hoursLabel(progress: ProgressStats): string {
 }
 
 /** 期限日に当たるマイルストーンが無いときの案内。一覧が届く前は「次回」が決まっていないだけなので出さない。 */
-function ReleaseMissing({ loading }: { loading: boolean }) {
+function ReleaseMissing({ loading, failed }: { loading: boolean; failed: boolean }) {
   if (loading) {
     return null
   }
   return (
     <div className={styles.groupEmpty}>
-      <p>{RELEASE_MISSING_MESSAGE}</p>
-      <p className={styles.emptyHint}>{RELEASE_MISSING_HINT}</p>
+      <p>{failed ? RELEASE_UNKNOWN_MESSAGE : RELEASE_MISSING_MESSAGE}</p>
+      <p className={styles.emptyHint}>{failed ? RELEASE_UNKNOWN_HINT : RELEASE_MISSING_HINT}</p>
     </div>
   )
 }
@@ -258,6 +262,10 @@ function MemberTable({ rows, releaseLabel, periodLabel, totals, onShowGantt }: T
   return (
     <div className={styles.tableScroll}>
       <table className={styles.table}>
+        {/* 2 段目の見出しがどちらの欄に属するかを、`scope="colgroup"` の見出しと結び付ける。 */}
+        <colgroup span={1} />
+        <colgroup span={4} />
+        <colgroup span={3} />
         <thead>
           <tr>
             <th scope="col" rowSpan={2}>
@@ -363,12 +371,20 @@ export function ProgressSummary({
   releaseMilestones,
   members,
   onShowGantt,
-  onScrollPosition
+  onScrollPosition,
+  releasesFailed = false
 }: Props) {
-  const releaseScopes = useMemo(
-    () => releaseDates.map((date) => ({ date, counted: issuesToCount(milestoneIssues, date) })),
-    [milestoneIssues, releaseDates]
-  )
+  const releaseScopes = useMemo(() => {
+    const scopes = releaseDates.map((date) => ({ date, counted: issuesToCount(milestoneIssues, date) }))
+    if (!nextRelease) {
+      return scopes
+    }
+    // 「次回」に入る期限超過のマイルストーンは、全担当者の課題で決まる。見ているメンバーに
+    // 1 件も無いものは、他のチームの遅れなので出さない。すべて消えるときは、何も無いと
+    // 言わないよう残す。
+    const own = scopes.filter(({ date, counted }) => date >= today || counted.length > 0)
+    return own.length > 0 ? own : scopes
+  }, [milestoneIssues, releaseDates, nextRelease, today])
   const releaseCounted = useMemo(() => releaseScopes.flatMap((scope) => scope.counted), [releaseScopes])
   const periodCounted = useMemo(
     () => issuesInPeriod(periodIssues, period.from, period.to),
@@ -402,7 +418,7 @@ export function ProgressSummary({
       <div className={styles.groups}>
         <section className={styles.group} aria-label={releaseLabel}>
           <h2 className={styles.groupLabel}>{releaseLabel}</h2>
-          {releaseScopes.length === 0 ? <ReleaseMissing loading={loading} /> : null}
+          {releaseScopes.length === 0 ? <ReleaseMissing loading={loading} failed={releasesFailed} /> : null}
           {releaseScopes.map(({ date, counted }) => {
             const progress = summarizeProgress(counted, today)
             return (

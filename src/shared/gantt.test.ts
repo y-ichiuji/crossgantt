@@ -797,4 +797,15 @@ describe('releaseTimelineRange', () => {
     expect(from > '2010-01-01').toBe(true)
     expect(buildScale(from, to, 'week').days).toBeLessThanOrEqual(366 * 5)
   })
+
+  it('期限日を何年も先に誤入力した課題があっても、今日とリリース日は範囲に残す', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: '2026-11-01', dueDate: '2026-12-05', releaseDates: [RELEASE] }),
+      makeIssue({ id: 2, startDate: '2026-11-10', dueDate: '2099-12-01', releaseDates: [RELEASE] })
+    ]
+    const { from, to } = releaseTimelineRange(issues, [RELEASE], TODAY)
+    expect(from <= TODAY).toBe(true)
+    expect(to >= RELEASE).toBe(true)
+    expect(buildScale(from, to, 'week').days).toBeLessThanOrEqual(366 * 5)
+  })
 })

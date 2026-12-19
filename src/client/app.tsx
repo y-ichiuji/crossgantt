@@ -212,7 +212,12 @@ const PAGE_LABELS: Record<ViewMode, string> = {
 }
 
 /** 取得を打ち切ったときの案内。リリースで絞るときは期間を問わず取得するため、期間を狭めても縮まない。 */
-function truncatedHint(inRelease: boolean): string {
+function truncatedHint(view: ViewMode, inRelease: boolean): string {
+  // サマリーのマイルストーンの分は期間に関係なく取るため、期間を狭めても解消しない。
+  // どちらの分でも効く、見ているメンバーとプロジェクトを勧める。
+  if (view === 'summary') {
+    return '見ているメンバーやプロジェクトを絞り込んでください。'
+  }
   return inRelease ? 'マイルストーンやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
 }
 
@@ -495,6 +500,7 @@ export default function App() {
       setMembers([])
       setStatuses([])
       setReleases([])
+      setReleasesError(null)
       // プロジェクトが無ければ、空の一覧で取り終えたことにする（「次回」は何にも当たらない）。
       // セッションの確認前は取り終えたことにしない。確認後に一覧が届くまでの間、空の一覧で
       // 「次回」を解決して取得を始め、届いたところで取り直すことになる。
@@ -764,8 +770,9 @@ export default function App() {
   const showGantt = useCallback(
     ({ assigneeId, scope }: GanttTarget) => {
       const base = { assigneeIds: [assigneeId], view: 'gantt' as const }
-      // 欄から移るときは、欄の件数と同じ一覧が見えるよう、ステータスとキーワードを外して
+      // 欄から移るときは、欄で数えた課題がガントから抜けないよう、ステータスとキーワードを外して
       // 完了した課題も出す。キーワードは取得へ間を置いて反映するため、その値も合わせて空にする。
+      // 期間の欄では、開始日だけの課題（ガントは今日まで伸ばす）と親課題のぶん、行が多く出ることがある。
       const sameAsCell = { ...base, statusNames: [], keyword: '', includeClosed: true }
       if (scope === 'release') {
         setDebouncedKeyword('')
@@ -847,7 +854,8 @@ export default function App() {
         </div>
       </div>
 
-      {[loadError, releasesError]
+      {/* 両方が同じ文言（レート制限など）のときは 1 つだけ出す。 */}
+      {[...new Set([loadError, releasesError])]
         .filter((message) => message !== null)
         .map((message) => (
           <p key={message} className={styles.error} role="alert">
@@ -857,7 +865,7 @@ export default function App() {
 
       {truncated ? (
         <output className={styles.warning}>
-          件数が多いため一部のみ表示しています。{truncatedHint(!onSummary && inRelease)}
+          件数が多いため一部のみ表示しています。{truncatedHint(filter.view, inRelease)}
         </output>
       ) : null}
 
@@ -895,6 +903,7 @@ export default function App() {
             members={watchedMembers}
             onShowGantt={showGantt}
             onScrollPosition={handleChartScroll}
+            releasesFailed={releasesError !== null}
           />
         ) : (
           <GanttChart
@@ -908,6 +917,7 @@ export default function App() {
             releaseDates={releaseDates}
             releaseMilestones={releaseMilestones}
             releaseMarks={releaseMarks}
+            releasesFailed={releasesError !== null}
           />
         )}
         {loading ? (

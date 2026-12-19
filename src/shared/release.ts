@@ -161,3 +161,11 @@ export function formatHours(hours: number): string {
 export const RELEASE_MISSING_MESSAGE = '選んだ期限日に当たるマイルストーンがありません。'
 export const RELEASE_MISSING_HINT =
   '「次回」は今日以降で最も近い期限日のマイルストーンと、期限を過ぎても完了していない課題が残るマイルストーンです。プロジェクトやマイルストーンの選択を見直してください。'
+
+/**
+ * マイルストーンの一覧を取得できず、選んだ期限日に当たるものを決められないときの案内。
+ *
+ * 原因は通信やサーバー側にあるため、選択の見直しを促す `RELEASE_MISSING_HINT` は出さない。
+ */
+export const RELEASE_UNKNOWN_MESSAGE = 'マイルストーンの一覧を取得できなかったため、課題を数えられません。'
+export const RELEASE_UNKNOWN_HINT = 'しばらくしてから「再読込」を押してください。'
