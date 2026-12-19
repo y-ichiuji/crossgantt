@@ -89,7 +89,7 @@ describe('normalizeIssue', () => {
     })
   })
 
-  it('マイルストーンの期限日はいちばん早いものを残す', () => {
+  it('リリース日はマイルストーンの期限日を重複なく昇順に並べ、期限の無いものは除く', () => {
     const version = { projectId: 100, startDate: null, archived: false }
     const issue = normalizeIssue(
       SPACE,
@@ -98,16 +98,17 @@ describe('normalizeIssue', () => {
         milestone: [
           { ...version, id: 5, name: 'v1.1', releaseDueDate: '2026-10-30T15:00:00Z' },
           { ...version, id: 6, name: 'v1.0', releaseDueDate: '2026-09-29T15:00:00Z' },
-          { ...version, id: 7, name: '未定', releaseDueDate: null }
+          { ...version, id: 7, name: 'v1.0-hotfix', releaseDueDate: '2026-09-29T15:00:00Z' },
+          { ...version, id: 8, name: '未定', releaseDueDate: null }
         ]
       })
     )
-    expect(issue.milestoneDueDate).toBe('2026-09-30')
+    expect(issue.releaseDates).toEqual(['2026-09-30', '2026-10-31'])
   })
 
-  it('期限のあるマイルストーンが無ければ期限日は null', () => {
-    expect(normalizeIssue(SPACE, {}, makeRawIssue()).milestoneDueDate).toBeNull()
-    expect(normalizeIssue(SPACE, {}, makeRawIssue({ milestone: null })).milestoneDueDate).toBeNull()
+  it('期限のあるマイルストーンが無ければリリース日は空', () => {
+    expect(normalizeIssue(SPACE, {}, makeRawIssue()).releaseDates).toEqual([])
+    expect(normalizeIssue(SPACE, {}, makeRawIssue({ milestone: null })).releaseDates).toEqual([])
   })
 
   it('プロジェクトキーが未知なら課題キーから導出する', () => {
@@ -155,6 +156,7 @@ function params(overrides: Partial<FetchIssuesParams> = {}): FetchIssuesParams {
     keyword: '',
     includeNoDate: false,
     milestoneIds: [],
+    releaseMilestoneIds: [],
     ...overrides
   }
 }
@@ -281,15 +283,59 @@ describe('fetchGanttIssues', () => {
     }
   })
 
-  it('マイルストーンのクエリを取り切れなければ truncated を立てる', () => {
-    const { client } = createClient((url) =>
+  it('リリースで絞るときは、そのマイルストーンだけで問い合わせ、日付に関係なくすべて採用する', () => {
+    const { stub, client } = createClient((url) => {
+      if (url.pathname.endsWith('/issues/count')) {
+        return { count: 3 }
+      }
+      return [
+        makeRawIssue({ id: 60, issueKey: 'PJA-60', startDate: null, dueDate: null }),
+        // 表示期間（9 月）の外の課題も、リリースの課題なので残す。
+        makeRawIssue({
+          id: 61,
+          issueKey: 'PJA-61',
+          startDate: '2026-11-01T15:00:00Z',
+          dueDate: '2026-11-20T15:00:00Z'
+        }),
+        makeRawIssue({ id: 62, issueKey: 'PJA-62', startDate: '2026-09-01T15:00:00Z', dueDate: null })
+      ]
+    })
+
+    const result = fetchGanttIssues(
+      client,
+      {},
+      params({ includeNoDate: true, milestoneIds: [5], releaseMilestoneIds: [7, 8] })
+    )
+
+    expect(result.issues.map((issue) => issue.id)).toEqual([60, 61, 62])
+    const urls = stub.requests.map((request) => new URL(request.url))
+    // 日付のクエリ・日付未設定の走査・期間内マイルストーンの補いは使わない。
+    expect(urls).toHaveLength(2)
+    for (const url of urls) {
+      expect(url.searchParams.getAll('milestoneId[]')).toEqual(['7', '8'])
+      expect(url.searchParams.has('projectId[]')).toBe(false)
+      expect(url.searchParams.has('dueDateSince')).toBe(false)
+      expect(url.searchParams.has('startDateUntil')).toBe(false)
+    }
+  })
+
+  it('期間内マイルストーンでの補いは、日付未設定の走査と同じ上限と印で打ち切る', () => {
+    // 日付の無い課題を拾うためだけにマイルストーンの全課題を走査し、日付のある課題は捨てる。
+    // 25 ページまで使うとレート制限を無駄に消費し、期間の課題は取り切れているのに
+    // 「期間を絞り込んでください」と案内してしまう。
+    const { stub, client } = createClient((url) =>
       url.pathname.endsWith('/issues/count') ? { count: url.searchParams.has('milestoneId[]') ? 100_000 : 0 } : []
     )
 
     const result = fetchGanttIssues(client, {}, params({ milestoneIds: [5] }))
 
-    expect(result.truncated).toBe(true)
-    expect(result.noDateTruncated).toBe(false)
+    const milestonePages = stub.requests.filter((request) => {
+      const url = new URL(request.url)
+      return url.pathname.endsWith('/issues') && url.searchParams.has('milestoneId[]')
+    })
+    expect(milestonePages).toHaveLength(MAX_PAGES_FOR_NO_DATE)
+    expect(result.truncated).toBe(false)
+    expect(result.noDateTruncated).toBe(true)
   })
 
   it('日付未設定のクエリは新しい順に、専用の上限までしか走査しない', () => {
@@ -361,6 +407,32 @@ describe('fetchGanttIssues', () => {
     expect(() => fetchGanttIssues(client, {}, params({ projectIds: [shortId, longId], keyword }))).toThrow(
       expect.objectContaining({ name: 'ApiFailure', status: 400 })
     )
+    expect(stub.requests).toHaveLength(0)
+  })
+
+  it('リリースで絞るときは、いちばん長いマイルストーン ID を基準に URL に収まるかを判定する', () => {
+    // マイルストーンの問い合わせは `milestoneId[]` を載せる。キー名がプロジェクトより長く、
+    // ID の桁も多くなりうるため、プロジェクト ID で見積もると単独の組が上限を超える。
+    const respond = (url: URL) => (url.pathname.endsWith('/issues/count') ? { count: 1 } : [])
+    const longMilestoneId = 999_999_999
+
+    const probe = createClient(respond)
+    fetchGanttIssues(
+      probe.client,
+      {},
+      params({ projectIds: [1], keyword: 'a', releaseMilestoneIds: [longMilestoneId] })
+    )
+    const longest = Math.max(
+      ...probe.stub.requests.filter((request) => !request.url.includes('/count')).map((request) => request.url.length)
+    )
+
+    const { stub, client } = createClient(respond)
+    // マイルストーン 1 件の問い合わせなら 1 文字だけ超えるキーワード。
+    const keyword = 'a'.repeat(1 + MAX_URL_LENGTH + 1 - longest)
+
+    expect(() =>
+      fetchGanttIssues(client, {}, params({ projectIds: [1], keyword, releaseMilestoneIds: [1, longMilestoneId] }))
+    ).toThrow(expect.objectContaining({ name: 'ApiFailure', status: 400 }))
     expect(stub.requests).toHaveLength(0)
   })
 

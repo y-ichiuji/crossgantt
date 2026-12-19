@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { isDateKey, todayKey } from '../shared/date'
+import { todayKey } from '../shared/date'
 import {
-  clampRange,
+  applyFilterPatch,
   defaultFilter,
   encodeNameList,
   filterToQuery,
@@ -10,12 +10,19 @@ import {
   parseIdList,
   parseNameList
 } from '../shared/filter'
+import { releaseTimelineRange } from '../shared/gantt'
+import type { ReleaseMark } from '../shared/gantt'
+import { describeMilestones, milestoneLabels, NEXT_RELEASE, resolveReleaseDates } from '../shared/release'
+import { resolveSummaryPeriod } from '../shared/summary-period'
+import type { Period } from '../shared/summary-period'
 import type {
+  ViewMode,
   GanttIssue,
   IssuesQuery,
   Holiday,
   MemberSummary,
   ProjectSummary,
+  ReleaseSummary as Release,
   StatusGroup,
   ViewFilter,
   Viewer
@@ -26,6 +33,7 @@ import {
   getIssues,
   getMembers,
   getProjects,
+  getReleases,
   getSession,
   getStatuses,
   logout,
@@ -35,11 +43,14 @@ import { loadBootstrap } from './bootstrap'
 import { FilterBar } from './components/FilterBar'
 import { GanttChart } from './components/GanttChart'
 import { LoginPanel } from './components/LoginPanel'
+import { ProgressSummary } from './components/ProgressSummary'
+import type { GanttTarget } from './components/ProgressSummary'
 import { loadFilterQuery, saveFilterQuery } from './filter-store'
 import { useHideOnScroll } from './hide-on-scroll'
 import type { ScrollPosition } from './hide-on-scroll'
 import { refreshIcons, resetIconCache } from './icons'
 import { loadLastSpace, saveLastSpace } from './storage'
+import { replaceAddressQuery } from './url-sync'
 
 import styles from './App.module.css'
 
@@ -109,8 +120,105 @@ function hasExplicitSelection(filter: ViewFilter): boolean {
     filter.groupBy.join(',') !== base.groupBy.join(',') ||
     filter.zoom !== base.zoom ||
     filter.includeClosed !== base.includeClosed ||
-    filter.includeNoDate !== base.includeNoDate
+    filter.includeNoDate !== base.includeNoDate ||
+    filter.releases.length > 0 ||
+    filter.view !== base.view ||
+    filter.members.length > 0 ||
+    filter.summaryReleases.length > 0 ||
+    filter.summaryFrom !== ''
   )
+}
+
+/**
+ * 課題の取得に渡す期間と「完了を含む」「日付未設定を含む」。
+ *
+ * リリースで絞るときは、これらは取得に効かない（完了した課題は常に取得し、行を
+ * 出すかは描画側で決める）。値を固定しておかないと、切り替えるたびに同じ内容を
+ * Backlog から取り直すことになる。期間はサーバーの検査を通すためだけに送るので、
+ * 今日 1 日にしておく。
+ */
+function fetchConditions(
+  filter: ViewFilter,
+  today: string
+): Pick<IssuesQuery, 'from' | 'to' | 'includeClosed' | 'includeNoDate'> {
+  if (filter.releases.length > 0) {
+    return { from: today, to: today, includeClosed: false, includeNoDate: false }
+  }
+  return { from: filter.from, to: filter.to, includeClosed: filter.includeClosed, includeNoDate: filter.includeNoDate }
+}
+
+/** 取得結果が無いときの課題の一覧。毎回新しい配列を渡すと、下流の memo が無駄に作り直される。 */
+const NO_ISSUES: GanttIssue[] = []
+const NO_LISTS: GanttIssue[][] = []
+
+/**
+ * サマリーの取得条件。1 本目がマイルストーンの分、2 本目が期間の分。
+ *
+ * 見ているメンバーで絞り、完了した課題も取る。ステータスとキーワードは効かせない。
+ * ステータスで絞ると完了した課題が抜けて、進み具合が崩れるため。
+ * 当たるマイルストーンが無ければ 1 本目は取らない（null）。条件を外して全件を引くことはしない。
+ * 期間はマイルストーンの有無に関係なく取る。日付が無くマイルストーンの期限日が期間に入る課題も、
+ * サーバーが拾う。
+ */
+function summaryQueries(
+  projectIdsKey: string,
+  membersKey: string,
+  releaseDatesKey: string,
+  period: Period,
+  today: string
+): (IssuesQuery | null)[] {
+  const base = {
+    projectIds: parseIdList(projectIdsKey),
+    assigneeIds: parseIdList(membersKey),
+    statusNames: [],
+    keyword: '',
+    includeNoDate: false
+  }
+  // マイルストーンの分の期間は、サーバーの検査を通すためだけに送る（`fetchConditions` と同じ）。
+  const milestone: IssuesQuery | null =
+    releaseDatesKey === ''
+      ? null
+      : { ...base, from: today, to: today, includeClosed: false, releaseDates: releaseDatesKey.split(',') }
+  return [milestone, { ...base, from: period.from, to: period.to, includeClosed: true, releaseDates: [] }]
+}
+
+/** サマリーが数えるマイルストーンの選択値（`,` 区切り）。指定が無ければ「次回」。 */
+function summaryTokensKeyOf(filter: ViewFilter): string {
+  return (filter.summaryReleases.length > 0 ? filter.summaryReleases : [NEXT_RELEASE]).join(',')
+}
+
+type FetchResults = { view: ViewMode; lists: GanttIssue[][] }
+
+/**
+ * 表示中のページの一覧を取り出す。ガントは 1 本目、サマリーは 1 本目がマイルストーン、
+ * 2 本目が期間の一覧。別のページのために取った一覧は使わない。
+ */
+function pageIssues(
+  results: FetchResults,
+  view: ViewMode
+): { issues: GanttIssue[]; milestoneIssues: GanttIssue[]; periodIssues: GanttIssue[] } {
+  const lists = results.view === view ? results.lists : NO_LISTS
+  const first = lists[0] ?? NO_ISSUES
+  if (view === 'summary') {
+    return { issues: NO_ISSUES, milestoneIssues: first, periodIssues: lists[1] ?? NO_ISSUES }
+  }
+  return { issues: first, milestoneIssues: NO_ISSUES, periodIssues: NO_ISSUES }
+}
+
+/** 画面上部のページ切り替えの見出し。 */
+const PAGE_LABELS: Record<ViewMode, string> = {
+  gantt: 'ガント',
+  summary: 'サマリー'
+}
+
+/** 取得を打ち切ったときの案内。リリースで絞るときは期間を問わず取得するため、期間を狭めても縮まない。 */
+function truncatedHint(view: ViewMode, inRelease: boolean): string {
+  // サマリーのマイルストーンの分は期間に関係なく取るため、期間を狭めても解消しない。
+  // どちらの分でも効く、見ているメンバーとプロジェクトを勧める。
+  if (view === 'summary') {
+    return '見ているメンバーやプロジェクトを絞り込んでください。'
+  }
+  return inRelease ? 'マイルストーンやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
 }
 
 export default function App() {
@@ -135,13 +243,30 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [members, setMembers] = useState<MemberSummary[]>([])
   const [statuses, setStatuses] = useState<StatusGroup[]>([])
+  const [releases, setReleases] = useState<Release[]>([])
+  /**
+   * リリースの一覧を、どのプロジェクトの組について取り終えたか（`projectIds` を `,` で連ねたもの）。
+   *
+   * 「次回」がどの日に当たるかは一覧が無いと決まらない。取り終える前に課題を取りに行くと、
+   * 解決できなかった「次回」を「絞り込みなし」として扱ってしまう。
+   */
+  const [releasesFor, setReleasesFor] = useState<string | null>(null)
   const [holidays, setHolidays] = useState<Holiday[]>([])
 
-  const [issues, setIssues] = useState<GanttIssue[]>([])
+  /**
+   * 取得した課題の一覧。どのページのために取ったものかを添える。
+   *
+   * ガントは 1 本、サマリーはマイルストーンと期間の 2 本を取る。ページを切り替えた直後に
+   * 前のページの一覧を別の意味で読まないよう、ページが違えば使わない。
+   */
+  const [results, setResults] = useState<FetchResults>({ view: 'gantt', lists: [] })
+  const { hidden: filterHidden, handleScroll, show: showFilter } = useHideOnScroll()
   const [truncated, setTruncated] = useState(false)
   const [noDateTruncated, setNoDateTruncated] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** マイルストーンの一覧を取れなかったときの理由。課題の取得のたびに消える `loadError` とは分ける。 */
+  const [releasesError, setReleasesError] = useState<string | null>(null)
 
   /**
    * 再読込ボタンを押すたびに増えるカウンタ。
@@ -177,37 +302,9 @@ export default function App() {
    */
   const filterQuery = useMemo(() => filterToQuery(filter), [filter])
 
+  // リリースと期間はどちらか一方だけにする、壊れた日付を取り込まない、といった決まりは共有層にまとめてある。
   const patchFilter = useCallback((patch: Partial<ViewFilter>) => {
-    setFilter((prev) => {
-      const next = { ...prev, ...patch }
-      // <input type="date"> は消去中や入力途中に空文字を送ってくる。そのまま取り込むと
-      // 以降の日付計算が NaN になり、目盛りの生成で toISOString が RangeError を投げて
-      // 画面が真っ白になる。妥当な DateKey でなければ直前の値を保つ。
-      if (!isDateKey(next.from)) {
-        next.from = prev.from
-      }
-      if (!isDateKey(next.to)) {
-        next.to = prev.to
-      }
-      // 軸が 1 つも無いとグループ行を 1 つも作れず、課題がまるごと消える。
-      // 画面は「なし」を選べない作りだが、ここでも直前の値を保つ。
-      if (next.groupBy.length === 0) {
-        next.groupBy = prev.groupBy
-      }
-      // 期間が逆転しないように補正する。
-      if (next.to < next.from) {
-        if (patch.from === undefined) {
-          next.from = next.to
-        } else {
-          next.to = next.from
-        }
-      }
-      // 描画量が現実的な範囲に収まるよう、期間の長さにも上限を設ける。
-      const ranged = clampRange(next.from, next.to)
-      next.from = ranged.from
-      next.to = ranged.to
-      return next
-    })
+    setFilter((prev) => applyFilterPatch(prev, patch))
   }, [])
 
   /** 401 を受けたらセッションを捨ててログイン画面へ戻す。 */
@@ -266,7 +363,10 @@ export default function App() {
       setProjects([])
       setMembers([])
       setStatuses([])
-      setIssues([])
+      setReleases([])
+      setReleasesFor(null)
+      setReleasesError(null)
+      setResults({ view: 'gantt', lists: [] })
       setTruncated(false)
       setNoDateTruncated(false)
       setAuthError(null)
@@ -371,11 +471,17 @@ export default function App() {
 
   // 表示条件は変えるたびに保存し、次に開いたときの初期状態にする。
   // 復元より先に書くと既定値で上書きしてしまうため、復元の完了を待つ。
+  // アドレスバーの URL も同じ時機に書き換える。そのままブックマークすれば、
+  // 朝会のように毎回同じ条件で開きたい画面をいつでも開き直せる。キーワードの
+  // 入力 1 文字ごとに親フレームへ書き換えを送らないよう、保存と同じく間を置く。
   useEffect(() => {
     if (!viewer || !filterRestored) {
       return
     }
-    const timer = setTimeout(() => void saveFilterQuery(viewer.space, filterQuery), FILTER_SAVE_DEBOUNCE_MS)
+    const timer = setTimeout(() => {
+      void saveFilterQuery(viewer.space, filterQuery)
+      replaceAddressQuery(filterQuery)
+    }, FILTER_SAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [viewer, filterRestored, filterQuery])
 
@@ -385,6 +491,8 @@ export default function App() {
   const projectIdsKey = filter.projectIds.join(',')
   const assigneeIdsKey = filter.assigneeIds.join(',')
   const statusNamesKey = encodeNameList(filter.statusNames)
+  // リリースの一覧がどの条件で取ったものか。期限を過ぎて未完了かは今日で変わるため、日付も含める。
+  const releasesKey = `${projectIdsKey}@${today}`
 
   useEffect(() => {
     const bypass = reloadToken !== membersReloadRef.current
@@ -392,6 +500,12 @@ export default function App() {
     if (!viewer || projectIdsKey === '') {
       setMembers([])
       setStatuses([])
+      setReleases([])
+      setReleasesError(null)
+      // プロジェクトが無ければ、空の一覧で取り終えたことにする（「次回」は何にも当たらない）。
+      // セッションの確認前は取り終えたことにしない。確認後に一覧が届くまでの間、空の一覧で
+      // 「次回」を解決して取得を始め、届いたところで取り直すことになる。
+      setReleasesFor(viewer ? releasesKey : null)
       return
     }
     const controller = new AbortController()
@@ -410,31 +524,33 @@ export default function App() {
         }
       }
     }
-    void run()
-    return () => controller.abort()
-  }, [viewer, projectIdsKey, reloadToken, reportError])
-
-  // --- 祝日 ---
-
-  useEffect(() => {
-    if (!viewer) {
-      setHolidays([])
-      return
-    }
-    const controller = new AbortController()
-    const run = async () => {
+    // リリースの一覧は別に取る。まとめて待つと、片方の失敗で取れた側まで捨てることになる。
+    const runReleases = async () => {
       try {
-        setHolidays(await getHolidays(filter.from, filter.to, controller.signal))
+        setReleases(await getReleases(ids, today, bypass, controller.signal))
+        setReleasesError(null)
+        setReleasesFor(releasesKey)
       } catch (error: unknown) {
-        // 祝日の背景が出ないだけなので、画面全体のエラーにはしない。
         if (!isAbort(error)) {
-          setHolidays([])
+          if (error instanceof ApiError && error.isUnauthorized) {
+            reportError(error)
+          } else {
+            // 課題の取得とは別に持つ。この失敗で「次回」が確定して課題の取得が始まり、
+            // その取得がエラー表示を消すため、共通のエラーに入れると一瞬で見えなくなる。
+            setReleasesError(toMessage(error))
+          }
+          // 「次回」を解決できないまま課題の取得を待ち続けないよう、空の一覧で確定させる。
+          setReleases([])
+          setReleasesFor(releasesKey)
         }
       }
     }
     void run()
+    void runReleases()
     return () => controller.abort()
-  }, [viewer, filter.from, filter.to])
+    // 担当者とステータスは今日に関係ないが、日付が変わったときに 1 回取り直すだけで、
+    // サーバーのキャッシュにも当たるため、effect は分けない。
+  }, [viewer, projectIdsKey, today, releasesKey, reloadToken, reportError])
 
   // --- キーワードのデバウンス ---
 
@@ -451,37 +567,85 @@ export default function App() {
    * グルーピング軸やズームを変えただけで再取得が走らないよう、
    * 依存はプリミティブに畳んだキーだけで表現している。
    */
+  // 「次回」は、選択中のプロジェクトにあるリリースの一覧と今日から決まる。
+  const releaseDates = useMemo(
+    () => resolveReleaseDates(filter.releases, releases, today),
+    [filter.releases, releases, today]
+  )
+  const releaseDatesKey = releaseDates.join(',')
+  const releasesKnown = releasesFor === releasesKey
+  const onSummary = filter.view === 'summary'
+
+  const summaryTokensKey = summaryTokensKeyOf(filter)
+  const summaryReleaseDates = useMemo(
+    () => resolveReleaseDates(summaryTokensKey.split(','), releases, today),
+    [summaryTokensKey, releases, today]
+  )
+  const summaryReleaseDatesKey = summaryReleaseDates.join(',')
+  const summaryPeriod = useMemo(
+    () => resolveSummaryPeriod(filter.summaryFrom, filter.summaryTo, today),
+    [filter.summaryFrom, filter.summaryTo, today]
+  )
+  const membersKey = filter.members.join(',')
+
+  // リリースの一覧を取り終えるまでは「次回」が決まらない。決まる前に取りに行くと、
+  // 絞り込みのない取得が走って、すぐに取り直すことになる。サマリーは常に「次回」か日付で数える。
+  const releasePending = !releasesKnown && (onSummary || filter.releases.length > 0)
+  // 一覧を取り終えても「次回」に当たるリリースが無い。絞り込みを外して全件を出すことはしない。
+  const releaseMissing = filter.releases.length > 0 && releasesKnown && releaseDates.length === 0
+
+  const inRelease = releaseDatesKey !== ''
+  const {
+    from: queryFrom,
+    to: queryTo,
+    includeClosed: queryClosed,
+    includeNoDate: queryNoDate
+  } = fetchConditions(filter, today)
+
   const query = useMemo<IssuesQuery>(
     () => ({
       projectIds: parseIdList(projectIdsKey),
       assigneeIds: parseIdList(assigneeIdsKey),
       statusNames: parseNameList(statusNamesKey),
-      from: filter.from,
-      to: filter.to,
+      from: queryFrom,
+      to: queryTo,
       keyword: debouncedKeyword,
-      includeClosed: filter.includeClosed,
-      includeNoDate: filter.includeNoDate
+      includeClosed: queryClosed,
+      includeNoDate: queryNoDate,
+      releaseDates: releaseDatesKey === '' ? [] : releaseDatesKey.split(',')
     }),
     [
       projectIdsKey,
       assigneeIdsKey,
       statusNamesKey,
-      filter.from,
-      filter.to,
+      queryFrom,
+      queryTo,
       debouncedKeyword,
-      filter.includeClosed,
-      filter.includeNoDate
+      queryClosed,
+      queryNoDate,
+      releaseDatesKey
     ]
   )
+
+  // 取得する一覧。null は取得しない（当たるマイルストーンが無い）ことを表し、空の一覧として扱う。
+  // ページごとに分けて memo する。まとめると、ガントを開いているのにサマリーの条件
+  // （「次回」の解決など）が変わっただけで取り直すことになる。
+  const ganttRequests = useMemo(() => [releaseMissing ? null : query], [releaseMissing, query])
+  const summaryRequests = useMemo(
+    () => summaryQueries(projectIdsKey, membersKey, summaryReleaseDatesKey, summaryPeriod, today),
+    [projectIdsKey, membersKey, summaryReleaseDatesKey, summaryPeriod, today]
+  )
+  const requests = onSummary ? summaryRequests : ganttRequests
 
   useEffect(() => {
     // reloadToken は「再読込」ボタンのたびに増える。同じ条件でも取得をやり直すための
     // トリガーであり、キャッシュを無視するのはこのボタン経由のときだけ。
     const bypass = reloadToken !== issuesReloadRef.current
     issuesReloadRef.current = reloadToken
+    const view = filter.view
 
-    if (!viewer || query.projectIds.length === 0) {
-      setIssues([])
+    if (!viewer || projectIdsKey === '') {
+      setResults({ view, lists: [] })
       // 取得結果に付いてくる情報は一緒に下ろす。残したままだと、課題が 1 件も
       // 無い画面で「件数が多いため一部のみ表示しています」と案内し続ける。
       setTruncated(false)
@@ -489,6 +653,12 @@ export default function App() {
       // 取得中に条件が変わってここへ来ることがある。下ろさずに戻ると
       // 読み込み中の表示のまま固まり、再読込ボタンも絞り込みも押せなくなる。
       setLoading(false)
+      showFilter()
+      return
+    }
+    if (releasePending) {
+      // リリースの一覧が届けば `releasePending` が下りて、この effect がもう一度走る。
+      setLoading(true)
       return
     }
     const controller = new AbortController()
@@ -497,16 +667,19 @@ export default function App() {
       setLoading(true)
       setLoadError(null)
       try {
-        const response = await getIssues(query, bypass, controller.signal)
-        setIssues(response.issues)
-        setTruncated(response.truncated)
-        setNoDateTruncated(response.noDateTruncated)
+        // サマリーの 2 本は並べて取る。片方ずつ待つと、表示までの時間が倍になる。
+        const responses = await Promise.all(
+          requests.map((request) => (request ? getIssues(request, bypass, controller.signal) : Promise.resolve(null)))
+        )
+        setResults({ view, lists: responses.map((response) => response?.issues ?? []) })
+        setTruncated(responses.some((response) => response?.truncated === true))
+        setNoDateTruncated(responses.some((response) => response?.noDateTruncated === true))
       } catch (error: unknown) {
         if (isAbort(error)) {
           return
         }
         reportError(error)
-        setIssues([])
+        setResults({ view, lists: [] })
         setTruncated(false)
         setNoDateTruncated(false)
       } finally {
@@ -514,13 +687,53 @@ export default function App() {
         // 読み込み中なのに完了扱いになり、再読込ボタンが押せてしまう。
         if (!controller.signal.aborted) {
           setLoading(false)
+          // 畳んだ絞り込みを戻すきっかけはスクロールだけなので、内容が入れ替わったら表示へ戻す。
+          // 取得中にスクロールして畳み、届いた結果が空やスクロールできない高さだと、
+          // 絞り込みもページの切り替えも再読込も押せないまま固まるため。
+          showFilter()
         }
       }
     }
     void run()
 
     return () => controller.abort()
-  }, [viewer, query, reloadToken, reportError])
+  }, [viewer, filter.view, projectIdsKey, requests, reloadToken, reportError, releasePending, showFilter])
+
+  const { issues, milestoneIssues, periodIssues } = pageIssues(results, filter.view)
+
+  // リリースで絞るときは期間を持たないため、リリースの課題がすべて入る範囲を描く。
+  // 「次回」が決まる前や当たるリリースが無いときも、今日を含む範囲になる。
+  const releaseSelected = filter.releases.length > 0
+  const timeline = useMemo(
+    () => (releaseSelected ? releaseTimelineRange(issues, releaseDates, today) : { from: filter.from, to: filter.to }),
+    [releaseSelected, issues, releaseDates, today, filter.from, filter.to]
+  )
+  const chartFilter = useMemo(
+    () => (releaseSelected ? { ...filter, from: timeline.from, to: timeline.to } : filter),
+    [releaseSelected, filter, timeline.from, timeline.to]
+  )
+
+  // --- 祝日 ---
+
+  useEffect(() => {
+    if (!viewer) {
+      setHolidays([])
+      return
+    }
+    const controller = new AbortController()
+    const run = async () => {
+      try {
+        setHolidays(await getHolidays(timeline.from, timeline.to, controller.signal))
+      } catch (error: unknown) {
+        // 祝日の背景が出ないだけなので、画面全体のエラーにはしない。
+        if (!isAbort(error)) {
+          setHolidays([])
+        }
+      }
+    }
+    void run()
+    return () => controller.abort()
+  }, [viewer, timeline.from, timeline.to])
 
   const handleReload = useCallback(() => {
     // アイコンはブラウザ側にも覚えてあるため、捨てないとサーバーだけ
@@ -537,11 +750,50 @@ export default function App() {
     return map
   }, [projects])
 
-  const { hidden: filterHidden, handleScroll } = useHideOnScroll()
+  const releaseMilestones = useMemo(() => {
+    const projectKeys = Object.fromEntries(projects.map((project) => [project.id, project.projectKey]))
+    return Object.fromEntries(releases.map((release) => [release.dueDate, describeMilestones(release, projectKeys)]))
+  }, [projects, releases])
+  const releaseMarks = useMemo<ReleaseMark[]>(() => {
+    const projectKeys = Object.fromEntries(projects.map((project) => [project.id, project.projectKey]))
+    return releases.map((release) => ({
+      dueDate: release.dueDate,
+      milestones: milestoneLabels(release, projectKeys)
+    }))
+  }, [projects, releases])
+
   const filterAreaRef = useRef<HTMLDivElement>(null)
   const handleChartScroll = useCallback(
     (position: ScrollPosition) => handleScroll(position, filterAreaRef.current?.offsetHeight ?? 0),
     [handleScroll]
+  )
+
+  // サマリーの表を押したら、その担当者で絞ったガントへ移る。マイルストーンの欄ならそのマイルストーンで、
+  // 期間の欄ならその期間で絞る。名前ならガントで選んでいるマイルストーンと期間のまま移る。
+  const showGantt = useCallback(
+    ({ assigneeId, scope }: GanttTarget) => {
+      const base = { assigneeIds: [assigneeId], view: 'gantt' as const }
+      // 欄から移るときは、欄で数えた課題がガントから抜けないよう、ステータスとキーワードを外して
+      // 完了した課題も出す。キーワードは取得へ間を置いて反映するため、その値も合わせて空にする。
+      // 期間の欄では、開始日だけの課題（ガントは今日まで伸ばす）と親課題のぶん、行が多く出ることがある。
+      const sameAsCell = { ...base, statusNames: [], keyword: '', includeClosed: true }
+      if (scope === 'release') {
+        setDebouncedKeyword('')
+        patchFilter({ ...sameAsCell, releases: summaryTokensKey.split(',') })
+      } else if (scope === 'period') {
+        setDebouncedKeyword('')
+        patchFilter({ ...sameAsCell, from: summaryPeriod.from, to: summaryPeriod.to })
+      } else {
+        patchFilter(base)
+      }
+    },
+    [patchFilter, summaryTokensKey, summaryPeriod]
+  )
+
+  // サマリーで見ているメンバー。名前は一覧が届く前は ID で代える。
+  const watchedMembers = useMemo(
+    () => filter.members.map((id) => ({ id, name: members.find((member) => member.id === id)?.name ?? `ID ${id}` })),
+    [filter.members, members]
   )
 
   if (!sessionChecked) {
@@ -555,49 +807,67 @@ export default function App() {
   return (
     <div className={styles.app}>
       {/*
-       * 上に積むほどガントの高さが削られるため、見出しや件数は置かず、操作ボタンも
-       * 絞り込みの枠へ同居させる。チャートを下へ読み進めている間は枠ごと畳み、
+       * 上に積むほどガントの高さが削られるため、ページの切り替えと操作ボタンを 1 段にまとめ、
+       * 絞り込みと一緒に畳む。チャートを下へ読み進めている間は枠ごと畳み、
        * 上へ戻したら出す。畳んでいる間は inert にして、見えない入力へ
        * フォーカスが移らないようにする。ログイン先のスペースと利用者名は、
        * それを確かめたくなる唯一の場面であるログアウトボタンの説明に持たせる。
        */}
       <div ref={filterAreaRef} className={styles.filterArea} data-hidden={filterHidden} inert={filterHidden}>
         <div className={styles.filterInner}>
+          <div className={styles.topBar}>
+            <nav className={styles.pages} aria-label="ページ">
+              {(Object.keys(PAGE_LABELS) as ViewMode[]).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={styles.pageTab}
+                  aria-current={value === filter.view ? 'page' : undefined}
+                  onClick={() => patchFilter({ view: value })}
+                >
+                  {PAGE_LABELS[value]}
+                </button>
+              ))}
+            </nav>
+            <div className={styles.actions}>
+              <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
+                再読込
+              </button>
+              <button
+                type="button"
+                className={styles.button}
+                onClick={handleLogout}
+                title={`${viewer.space} / ${viewer.name} からログアウト`}
+              >
+                ログアウト
+              </button>
+            </div>
+          </div>
           <FilterBar
             filter={filter}
             onChange={patchFilter}
             projects={projects}
             members={members}
             statuses={statuses}
+            releases={releases}
+            today={today}
             loading={loading}
-            actions={
-              <>
-                <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
-                  再読込
-                </button>
-                <button
-                  type="button"
-                  className={styles.button}
-                  onClick={handleLogout}
-                  title={`${viewer.space} / ${viewer.name} からログアウト`}
-                >
-                  ログアウト
-                </button>
-              </>
-            }
           />
         </div>
       </div>
 
-      {loadError ? (
-        <p className={styles.error} role="alert">
-          {loadError}
-        </p>
-      ) : null}
+      {/* 両方が同じ文言（レート制限など）のときは 1 つだけ出す。 */}
+      {[...new Set([loadError, releasesError])]
+        .filter((message) => message !== null)
+        .map((message) => (
+          <p key={message} className={styles.error} role="alert">
+            {message}
+          </p>
+        ))}
 
       {truncated ? (
         <output className={styles.warning}>
-          件数が多いため一部のみ表示しています。期間やプロジェクトを絞り込んでください。
+          件数が多いため一部のみ表示しています。{truncatedHint(filter.view, inRelease)}
         </output>
       ) : null}
 
@@ -622,15 +892,34 @@ export default function App() {
           <div className={styles.empty}>
             <p>プロジェクトを 1 つ以上選択してください。</p>
           </div>
+        ) : filter.view === 'summary' ? (
+          <ProgressSummary
+            milestoneIssues={milestoneIssues}
+            periodIssues={periodIssues}
+            releaseDates={summaryReleaseDates}
+            nextRelease={summaryTokensKey === NEXT_RELEASE}
+            period={summaryPeriod}
+            loading={loading}
+            today={today}
+            releaseMilestones={releaseMilestones}
+            members={watchedMembers}
+            onShowGantt={showGantt}
+            onScrollPosition={handleChartScroll}
+            releasesFailed={releasesError !== null}
+          />
         ) : (
           <GanttChart
             issues={issues}
-            filter={filter}
+            filter={chartFilter}
             today={today}
             projectNames={projectNames}
             holidays={holidays}
             loading={loading}
             onScrollPosition={handleChartScroll}
+            releaseDates={releaseDates}
+            releaseMilestones={releaseMilestones}
+            releaseMarks={releaseMarks}
+            releasesFailed={releasesError !== null}
           />
         )}
         {loading ? (

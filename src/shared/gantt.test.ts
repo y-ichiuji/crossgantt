@@ -10,6 +10,9 @@ import {
   hasNoDate,
   holidayBands,
   isOverdue,
+  issuesInPeriod,
+  issueSpan,
+  issuesToCount,
   minorTicks,
   monthTicks,
   FALLBACK_STATUS_COLOR,
@@ -17,7 +20,10 @@ import {
   projectColor,
   readableTextColor,
   relativeLuminance,
+  releaseTickTitles,
+  releaseTimelineRange,
   statusColor,
+  summarizeProgress,
   resolveBar,
   todayBand,
   weekendBands,
@@ -47,7 +53,7 @@ function makeIssue(overrides: Partial<GanttIssue> = {}): GanttIssue {
     actualHours: null,
     parentIssueId: null,
     milestoneNames: [],
-    milestoneDueDate: null,
+    releaseDates: [],
     categoryNames: [],
     ...overrides
   }
@@ -83,13 +89,13 @@ describe('resolveBar', () => {
   })
 
   it('日付が無くマイルストーンに期限があれば、その日のマーカーになる', () => {
-    const bar = resolveBar(makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' }), TODAY)
+    const bar = resolveBar(makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-30'] }), TODAY)
     expect(bar).toEqual({ kind: 'milestone-marker', start: '2026-09-30', end: '2026-09-30' })
   })
 
   it('課題自身に日付があればマイルストーンの期限日は使わない', () => {
-    expect(resolveBar(makeIssue({ startDate: null, milestoneDueDate: '2026-09-30' }), TODAY)?.kind).toBe('due-marker')
-    expect(resolveBar(makeIssue({ dueDate: null, milestoneDueDate: '2026-09-30' }), TODAY)?.kind).toBe('open-ended')
+    expect(resolveBar(makeIssue({ startDate: null, releaseDates: ['2026-09-30'] }), TODAY)?.kind).toBe('due-marker')
+    expect(resolveBar(makeIssue({ dueDate: null, releaseDates: ['2026-09-30'] }), TODAY)?.kind).toBe('open-ended')
   })
 })
 
@@ -111,13 +117,13 @@ describe('isOverdue', () => {
   })
 
   it('日付が無い課題はマイルストーンの期限日で判定する', () => {
-    const issue = makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-09' })
+    const issue = makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-09'] })
     expect(isOverdue(issue, TODAY)).toBe(true)
     expect(isOverdue({ ...issue, isClosed: true }, TODAY)).toBe(false)
   })
 
   it('開始日だけの課題はマイルストーンの期限日では判定しない', () => {
-    expect(isOverdue(makeIssue({ dueDate: null, milestoneDueDate: '2026-09-09' }), TODAY)).toBe(false)
+    expect(isOverdue(makeIssue({ dueDate: null, releaseDates: ['2026-09-09'] }), TODAY)).toBe(false)
   })
 })
 
@@ -128,7 +134,7 @@ describe('hasNoDate', () => {
   })
 
   it('課題自身の日付だけを見る（マイルストーンの期限日は問わない）', () => {
-    expect(hasNoDate(makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-30' }))).toBe(true)
+    expect(hasNoDate(makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-30'] }))).toBe(true)
   })
 })
 
@@ -152,8 +158,8 @@ describe('filterByRange', () => {
 
   it('マイルストーンの期限日が期間内なら日付の無い課題も残す', () => {
     const milestone = [
-      makeIssue({ id: 5, startDate: null, dueDate: null, milestoneDueDate: '2026-09-20' }),
-      makeIssue({ id: 6, startDate: null, dueDate: null, milestoneDueDate: '2026-10-20' })
+      makeIssue({ id: 5, startDate: null, dueDate: null, releaseDates: ['2026-09-20'] }),
+      makeIssue({ id: 6, startDate: null, dueDate: null, releaseDates: ['2026-10-20'] })
     ]
     const result = filterByRange(milestone, '2026-09-01', '2026-09-30', TODAY)
     expect(result.map((issue) => issue.id)).toEqual([5])
@@ -173,11 +179,9 @@ describe('formatPeriod', () => {
   })
 
   it('日付の無い課題はマイルストーンの期限日を出し、開始日だけの課題には使わない', () => {
-    const milestoneDueDate = '2026-09-30'
-    expect(formatPeriod(makeIssue({ startDate: null, dueDate: null, milestoneDueDate }))).toBe(
-      'マイルストーン期限 9/30'
-    )
-    expect(formatPeriod(makeIssue({ dueDate: null, milestoneDueDate }))).toBe('9/1 〜 (期限未設定)')
+    const releaseDates = ['2026-09-30']
+    expect(formatPeriod(makeIssue({ startDate: null, dueDate: null, releaseDates }))).toBe('マイルストーン期限 9/30')
+    expect(formatPeriod(makeIssue({ dueDate: null, releaseDates }))).toBe('9/1 〜 (期限未設定)')
   })
 })
 
@@ -230,7 +234,7 @@ describe('groupIssues', () => {
     const groups = groupIssues(
       [
         makeIssue({ id: 1, issueKey: 'PJA-1', startDate: null, dueDate: '2026-09-25' }),
-        makeIssue({ id: 2, issueKey: 'PJA-2', startDate: null, dueDate: null, milestoneDueDate: '2026-09-12' })
+        makeIssue({ id: 2, issueKey: 'PJA-2', startDate: null, dueDate: null, releaseDates: ['2026-09-12'] })
       ],
       ['project'],
       TODAY
@@ -562,5 +566,243 @@ describe('groupIssues の担当者 ID', () => {
   it('プロジェクト別のときは null', () => {
     const groups = groupIssues([makeIssue()], ['project'], TODAY)
     expect(groups[0].assigneeId).toBeNull()
+  })
+})
+
+describe('リリース日別のグルーピング', () => {
+  const v10 = makeIssue({ id: 1, releaseDates: ['2026-09-30'] })
+  const v09 = makeIssue({ id: 2, releaseDates: ['2026-09-16'] })
+  const both = makeIssue({ id: 3, releaseDates: ['2026-09-16', '2026-09-30'] })
+  const none = makeIssue({ id: 4, releaseDates: [] })
+
+  it('表記ではなく日付の順に並べ、リリース日の無い課題は末尾にまとめる', () => {
+    // 「9/16」と「9/30」は表記の順でも並ぶが、「10/1」が来ると表記の順では崩れる。
+    const october = makeIssue({ id: 5, releaseDates: ['2026-10-01'] })
+    const groups = groupIssues([october, none, v10, v09], ['release'], TODAY)
+    expect(groups.map((group) => group.label)).toEqual([
+      '2026/9/16（水） マイルストーン',
+      '2026/9/30（水） マイルストーン',
+      '2026/10/1（木） マイルストーン',
+      'マイルストーン期限日なし'
+    ])
+    expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16', '2026-09-30', '2026-10-01', null])
+  })
+
+  it('期限日の違うマイルストーンが付いた課題はそれぞれのリリースに出る', () => {
+    const groups = groupIssues([both], ['release'], TODAY)
+    expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16', '2026-09-30'])
+  })
+
+  it('絞り込んだリリースの見出しだけを作る', () => {
+    // 9/16 で絞ると、9/30 のマイルストーンも付いた課題が取得に含まれる。
+    // その課題のために 9/30 の見出しを作ると、9/30 の件数が一部だけになる。
+    const groups = groupIssues([v09, both], ['release'], TODAY, {}, { releaseDates: ['2026-09-16'] })
+    expect(groups.map((group) => group.releaseDate)).toEqual(['2026-09-16'])
+    expect(groups[0].issues.map((issue) => issue.id)).toEqual([2, 3])
+  })
+})
+
+describe('グループの進み具合', () => {
+  it('完了した課題も数え、残り・レビュー待ち・遅延・予定時間は完了していない課題だけで数える', () => {
+    const issues = [
+      makeIssue({ id: 1, isClosed: true, estimatedHours: 5 }),
+      makeIssue({ id: 2, statusName: 'レビュー中', estimatedHours: 3 }),
+      makeIssue({ id: 3, dueDate: '2026-09-05', estimatedHours: null }),
+      makeIssue({ id: 4, estimatedHours: 2.5 })
+    ]
+    const [group] = groupIssues(issues, ['project'], TODAY)
+    expect(group.progress).toEqual({
+      total: 4,
+      closed: 1,
+      remaining: 3,
+      awaitingReview: 1,
+      overdue: 1,
+      estimatedHours: 5.5,
+      missingEstimates: 1
+    })
+  })
+
+  it('同じ課題が複数の下位グループに出ても上位では 1 件と数える', () => {
+    const issue = makeIssue({ releaseDates: ['2026-09-16', '2026-09-30'] })
+    const [group] = groupIssues([issue], ['assignee', 'release'], TODAY)
+    expect(group.children).toHaveLength(2)
+    expect(group.progress.total).toBe(1)
+  })
+
+  it('summarizeProgress も重複を 1 件と数える', () => {
+    const issue = makeIssue()
+    expect(summarizeProgress([issue, issue], TODAY).total).toBe(1)
+  })
+})
+
+describe('親課題と子課題の数え方', () => {
+  const SEP16 = '2026-09-16'
+  const SEP30 = '2026-09-30'
+  // 親は 9/16 と 9/30 の両方に入り、子は 9/16 にだけ入る。
+  const parent = makeIssue({ id: 1, releaseDates: [SEP16, SEP30], estimatedHours: 8 })
+  const child = makeIssue({ id: 2, parentIssueId: 1, releaseDates: [SEP16], estimatedHours: 3 })
+  const other = makeIssue({ id: 3, releaseDates: [SEP16], estimatedHours: 2 })
+
+  it('同じリリースに子課題がある親課題は数えない', () => {
+    expect(issuesToCount([parent, child, other], SEP16).map((issue) => issue.id)).toEqual([2, 3])
+  })
+
+  it('子課題が別のリリースにしか無ければ、親課題も数える', () => {
+    expect(issuesToCount([parent, child, other], SEP30).map((issue) => issue.id)).toEqual([1])
+  })
+
+  it('リリース日別の見出しでも、そのリリースに子課題がある親課題は数えない', () => {
+    const groups = groupIssues([parent, child, other], ['release'], TODAY, {}, { releaseDates: [SEP16, SEP30] })
+    const progressOf = (date: string) => groups.find((group) => group.releaseDate === date)?.progress
+    expect(progressOf(SEP16)).toMatchObject({ total: 2, estimatedHours: 5 })
+    expect(progressOf(SEP30)).toMatchObject({ total: 1, estimatedHours: 8 })
+    // 行には親課題も出す。数えないのは見出しの数字だけ。
+    expect(groups[0].issues.map((issue) => issue.id)).toEqual([1, 2, 3])
+  })
+
+  it('リリース日で分けていない見出しでも、選んだリリースに子課題がある親課題は数えない', () => {
+    const [group] = groupIssues([parent, child, other], ['project'], TODAY, {}, { releaseDates: [SEP16] })
+    expect(group.progress.total).toBe(2)
+  })
+
+  it('リリースで絞っていなければ、親課題もこれまでどおり数える', () => {
+    const [group] = groupIssues([parent, child, other], ['project'], TODAY)
+    expect(group.progress.total).toBe(3)
+  })
+})
+
+describe('期間で数える課題', () => {
+  // 土曜〜金曜の 1 週間。
+  const FROM = '2026-09-12'
+  const TO = '2026-09-18'
+  const ids = (issues: readonly GanttIssue[]) => issuesInPeriod(issues, FROM, TO).map((issue) => issue.id)
+
+  it('開始日から期限日までが期間に 1 日でもかかる課題を数える（両端を含む）', () => {
+    const issues = [
+      // 期間をまたぐ長い課題も入る。
+      makeIssue({ id: 1, startDate: '2026-09-01', dueDate: '2026-09-30' }),
+      makeIssue({ id: 2, startDate: '2026-09-05', dueDate: FROM }),
+      makeIssue({ id: 3, startDate: TO, dueDate: '2026-09-25' }),
+      makeIssue({ id: 4, startDate: '2026-09-01', dueDate: '2026-09-11' }),
+      makeIssue({ id: 5, startDate: '2026-09-19', dueDate: '2026-09-25' })
+    ]
+    expect(ids(issues)).toEqual([1, 2, 3])
+  })
+
+  it('片方の日付しかない課題は、その 1 日だけで決める', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: '2026-09-14', dueDate: null }),
+      // 開始日だけの課題を今日まで伸ばすと、終わりの決まっていない課題が毎週入り続ける。
+      makeIssue({ id: 2, startDate: '2026-09-01', dueDate: null }),
+      makeIssue({ id: 3, startDate: null, dueDate: '2026-09-16' }),
+      makeIssue({ id: 4, startDate: null, dueDate: '2026-09-20' })
+    ]
+    expect(ids(issues)).toEqual([1, 3])
+  })
+
+  it('日付の無い課題は、マイルストーンの有無に関係なく期限日で代えて数える', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: null, dueDate: null, releaseDates: ['2026-09-16'] }),
+      makeIssue({ id: 2, startDate: null, dueDate: null, releaseDates: ['2026-10-16'] }),
+      makeIssue({ id: 3, startDate: null, dueDate: null })
+    ]
+    expect(ids(issues)).toEqual([1])
+  })
+
+  it('同じ期間に子課題がある親課題は数えない', () => {
+    const parent = makeIssue({ id: 1, startDate: null, dueDate: '2026-09-17' })
+    const child = makeIssue({ id: 2, parentIssueId: 1, startDate: null, dueDate: '2026-09-15' })
+    const lateChild = makeIssue({ id: 3, parentIssueId: 4, startDate: null, dueDate: '2026-10-15' })
+    const parentOfLate = makeIssue({ id: 4, startDate: null, dueDate: '2026-09-16' })
+    expect(ids([parent, child, lateChild, parentOfLate])).toEqual([2, 4])
+  })
+})
+
+describe('issueSpan', () => {
+  it('開始日が期限日より後という不整合でも、順序を正す', () => {
+    expect(issueSpan(makeIssue({ startDate: '2026-09-20', dueDate: '2026-09-10' }))).toEqual({
+      start: '2026-09-10',
+      end: '2026-09-20'
+    })
+  })
+
+  it('開始日だけの課題は今日まで伸ばさず、開始日の 1 日にする', () => {
+    expect(issueSpan(makeIssue({ startDate: '2026-09-01', dueDate: null }))).toEqual({
+      start: '2026-09-01',
+      end: '2026-09-01'
+    })
+  })
+
+  it('何も日付が無ければ null', () => {
+    expect(issueSpan(makeIssue({ startDate: null, dueDate: null }))).toBeNull()
+  })
+})
+
+describe('releaseTickTitles', () => {
+  const marks = [
+    { dueDate: '2026-09-16', milestones: ['PJA v1.0', 'PJB 2026.09'] },
+    { dueDate: '2026-09-17', milestones: ['PJC v3'] },
+    { dueDate: '2026-08-31', milestones: ['PJA v0.9'] }
+  ]
+
+  it('日ズームではリリース日の目盛りに、日付とマイルストーンを並べた説明を付ける', () => {
+    const titles = releaseTickTitles(buildScale('2026-09-01', '2026-09-30', 'day'), 'day', marks)
+    expect([...titles.keys()]).toEqual(['2026-09-16', '2026-09-17'])
+    expect(titles.get('2026-09-16')).toBe('2026/9/16（水） マイルストーン期限\nPJA v1.0\nPJB 2026.09')
+  })
+
+  it('週と月のズームでは、リリース日を含む週の目盛りにまとめて付ける', () => {
+    for (const zoom of ['week', 'month'] as const) {
+      const titles = releaseTickTitles(buildScale('2026-09-01', '2026-09-30', zoom), zoom, marks)
+      // 9/16（水）と 9/17（木）は、9/14（月）から始まる週に入る。
+      expect([...titles.keys()]).toEqual(['2026-09-14'])
+      expect(titles.get('2026-09-14')).toBe(
+        '2026/9/16（水） マイルストーン期限\nPJA v1.0\nPJB 2026.09\n2026/9/17（木） マイルストーン期限\nPJC v3'
+      )
+    }
+  })
+
+  it('目盛りのキーは minorTicks と同じ', () => {
+    const scale = buildScale('2026-09-01', '2026-09-30', 'week')
+    const keys = new Set(minorTicks(scale, 'week').map((tick) => tick.key))
+    for (const key of releaseTickTitles(scale, 'week', marks).keys()) {
+      expect(keys.has(key)).toBe(true)
+    }
+  })
+})
+
+describe('releaseTimelineRange', () => {
+  const RELEASE = '2026-12-09'
+
+  it('今日・リリース日・リリースの課題のバーが入るよう、月の初めから月の終わりまでを返す', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: '2026-07-20', dueDate: '2026-08-10', releaseDates: [RELEASE] }),
+      // 別のリリースの課題は範囲に効かない。
+      makeIssue({ id: 2, startDate: '2025-01-01', dueDate: '2027-06-01', releaseDates: ['2027-06-30'] })
+    ]
+    expect(releaseTimelineRange(issues, [RELEASE], TODAY)).toEqual({ from: '2026-07-01', to: '2026-12-31' })
+  })
+
+  it('課題が無くても今日とリリース日は入れる', () => {
+    expect(releaseTimelineRange([], [RELEASE], TODAY)).toEqual({ from: '2026-09-01', to: '2026-12-31' })
+  })
+
+  it('長すぎるときは古い側を切り詰めて上限に収める', () => {
+    const issues = [makeIssue({ id: 1, startDate: '2010-01-01', dueDate: '2026-09-15', releaseDates: [RELEASE] })]
+    const { from, to } = releaseTimelineRange(issues, [RELEASE], TODAY)
+    expect(to).toBe('2026-12-31')
+    expect(from > '2010-01-01').toBe(true)
+    expect(buildScale(from, to, 'week').days).toBeLessThanOrEqual(366 * 5)
+  })
+
+  it('期限日を何年も先に誤入力した課題があっても、今日とリリース日は範囲に残す', () => {
+    const issues = [
+      makeIssue({ id: 1, startDate: '2026-11-01', dueDate: '2026-12-05', releaseDates: [RELEASE] }),
+      makeIssue({ id: 2, startDate: '2026-11-10', dueDate: '2099-12-01', releaseDates: [RELEASE] })
+    ]
+    const { from, to } = releaseTimelineRange(issues, [RELEASE], TODAY)
+    expect(from <= TODAY).toBe(true)
+    expect(to >= RELEASE).toBe(true)
+    expect(buildScale(from, to, 'week').days).toBeLessThanOrEqual(366 * 5)
   })
 })

@@ -25,6 +25,11 @@
   composes: textInput from '../styles/controls.module.css';
 }
 
+/* サマリーの期間を指定していないとき。今週の日付を出すが、既定の値であることが分かるよう薄くする。 */
+.input[data-default='true'] {
+  color: var(--text-muted);
+}
+
 .select {
   composes: textInput from '../styles/controls.module.css';
 }
@@ -36,6 +41,12 @@
   align-self: end;
   height: var(--control-height);
   white-space: nowrap;
+}
+
+/* 押せない間は、ラベルも薄くして操作できないことを示す。 */
+.checkbox:has(input:disabled) {
+  color: var(--text-muted);
+  cursor: not-allowed;
 }
 
 /*
@@ -105,11 +116,4 @@
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
-}
-
-/* 絞り込みとは役割が違うため、右端へ寄せて区切る。 */
-.actions {
-  display: flex;
-  gap: 6px;
-  margin-left: auto;
 }

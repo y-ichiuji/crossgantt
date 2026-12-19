@@ -10,10 +10,13 @@
  */
 
 import { addDays, addMonths, diffDays, endOfMonth, isDateKey, startOfMonth, todayKey } from './date'
-import type { GroupBy, ViewFilter, Zoom } from './types'
+import { parseReleaseTokens } from './release'
+import { summaryWeek } from './summary-period'
+import type { GroupBy, ViewFilter, ViewMode, Zoom } from './types'
 
-const GROUP_BY_VALUES = new Set<GroupBy>(['assignee', 'project', 'milestone', 'category'])
+const GROUP_BY_VALUES = new Set<GroupBy>(['assignee', 'project', 'milestone', 'category', 'release'])
 const ZOOM_VALUES: Zoom[] = ['day', 'week', 'month']
+const VIEW_VALUES: ViewMode[] = ['gantt', 'summary']
 
 /**
  * グルーピング軸の最大段数（大項目・中項目・小項目）。
@@ -25,6 +28,9 @@ export const MAX_GROUP_DEPTH = 3
 
 /** グルーピング軸を 1 つも指定しなかった場合の既定。 */
 const DEFAULT_GROUP_BY: GroupBy[] = ['project']
+
+/** サマリーの期間を指定していないとき。今日を含む週として扱う。 */
+const NO_RANGE_SUMMARY = { summaryFrom: '', summaryTo: '' } as const
 
 /**
  * 表示期間の最大日数（両端を含む）。
@@ -63,7 +69,12 @@ export function defaultFilter(now: number = Date.now()): ViewFilter {
     groupBy: [...DEFAULT_GROUP_BY],
     zoom: 'day',
     includeClosed: false,
-    includeNoDate: false
+    includeNoDate: false,
+    releases: [],
+    view: 'gantt',
+    members: [],
+    summaryReleases: [],
+    ...NO_RANGE_SUMMARY
   }
 }
 
@@ -222,6 +233,15 @@ function parseQuery(query: string): Map<string, string> {
   return values
 }
 
+/** クエリ文字列をキーと復号済みの値へ分解する。分解の規則は `parseQuery` と同じ。 */
+export function decodeQuery(query: string): Map<string, string> {
+  const decoded = new Map<string, string>()
+  for (const [key, value] of parseQuery(query)) {
+    decoded.set(key, decodeComponent(value))
+  }
+  return decoded
+}
+
 /** `1` / `true` を真として解釈する。未指定なら fallback。 */
 export function parseBool(value: string | null | undefined, fallback: boolean): boolean {
   if (value === null || value === undefined) {
@@ -238,9 +258,15 @@ export function parseFilter(query: string, now: number = Date.now()): ViewFilter
     const value = values.get(key)
     return value === undefined ? undefined : decodeComponent(value)
   }
-  // 期間の逆転と過大な期間はここで正す。以降の描画・取得処理は
+  const releases = parseReleaseTokens(decoded('release')?.split(',') ?? [])
+  // 期間の逆転と過大な期間はここで正す。以降の描画・取得処理は、リリースを選んでいなければ
   // 「有効な DateKey で from <= to、かつ上限日数以内」を前提にしてよい。
-  const { from, to } = clampRange(parseDate(decoded('from'), base.from), parseDate(decoded('to'), base.to))
+  // リリースと期間はどちらか一方だけを持つ。両方入った URL（以前のブックマーク）は
+  // リリースを採る。毎週の「次回」のブックマークが、そのまま次のリリースを開くようにするため。
+  const { from, to } =
+    releases.length > 0
+      ? NO_RANGE
+      : clampRange(parseDate(decoded('from'), base.from), parseDate(decoded('to'), base.to))
   return {
     // `URLSearchParams` が書いた保存済みクエリでは `,` が `%2C` になっている。
     // 復号してから解釈すれば、新旧どちらの形でも読める。
@@ -253,8 +279,145 @@ export function parseFilter(query: string, now: number = Date.now()): ViewFilter
     groupBy: parseGroupBy(decoded('group'), base.groupBy),
     zoom: parseEnum(decoded('zoom'), ZOOM_VALUES, base.zoom),
     includeClosed: parseBool(decoded('closed'), base.includeClosed),
-    includeNoDate: parseBool(decoded('nodate'), base.includeNoDate)
+    includeNoDate: parseBool(decoded('nodate'), base.includeNoDate),
+    releases,
+    view: parseEnum(decoded('view'), VIEW_VALUES, base.view),
+    members: parseIdList(decoded('members')),
+    summaryReleases: parseReleaseTokens(decoded('srelease')?.split(',') ?? []),
+    ...parseSummaryRange(decoded('sfrom'), decoded('sto'))
   }
+}
+
+/** リリースを選んでいるときの期間。リリースと期間はどちらか一方だけを持つ。 */
+const NO_RANGE = { from: '', to: '' } as const
+
+/**
+ * サマリーの期間を解釈する。
+ *
+ * 両端がそろって読めるときだけ採り、片方でも欠けたり壊れたりしていれば指定なし（今週）に戻す。
+ * 片側だけを既定で補うと、開いた日によって期間の意味が変わってしまう。
+ */
+function parseSummaryRange(
+  from: string | undefined,
+  to: string | undefined
+): Pick<ViewFilter, 'summaryFrom' | 'summaryTo'> {
+  if (!typedDate(from) || !typedDate(to)) {
+    return NO_RANGE_SUMMARY
+  }
+  const range = clampRange(from, to)
+  return { summaryFrom: range.from, summaryTo: range.to }
+}
+
+/** 日付として受け取れる値か。`<input type="date">` は消去中や入力途中に空文字を送ってくる。 */
+function typedDate(value: string | undefined): value is string {
+  return value !== undefined && isDateKey(value)
+}
+
+/**
+ * 表示条件に変更を当てた結果を返す。
+ *
+ * リリースと期間はどちらか一方だけを持つ。リリースを選べば期間を空にし、日付を入れれば
+ * リリースを外す。両方を効かせると、同じ課題がどちらの条件で出ているのか読めなくなる。
+ *
+ * - 日付として読めない値は直前の値を保つ。そのまま取り込むと以降の日付計算が NaN になり、
+ *   目盛りの生成で toISOString が RangeError を投げて画面が真っ白になる
+ * - リリースも期間も無くなったら、空いた日付を既定の期間で埋める。描く範囲も集計する範囲も
+ *   無い状態は作らない
+ * - 期間の逆転と過大な期間は `clampRange` と同じく正す
+ */
+export function applyFilterPatch(prev: ViewFilter, patch: Partial<ViewFilter>, now: number = Date.now()): ViewFilter {
+  const next = { ...prev, ...patch, ...patchSummaryRange(prev, patch, now) }
+  // 軸が 1 つも無いとグループ行を 1 つも作れず、課題がまるごと消える。
+  // 画面は「なし」を選べない作りだが、ここでも直前の値を保つ。
+  if (next.groupBy.length === 0) {
+    next.groupBy = prev.groupBy
+  }
+  if (patch.releases !== undefined && patch.releases.length > 0) {
+    return { ...next, ...NO_RANGE }
+  }
+  const dateTyped = typedDate(patch.from) || typedDate(patch.to)
+  next.from = typedDate(patch.from) ? patch.from : prev.from
+  next.to = typedDate(patch.to) ? patch.to : prev.to
+  if (dateTyped) {
+    next.releases = []
+  }
+  if (next.releases.length > 0) {
+    return { ...next, ...NO_RANGE }
+  }
+  return { ...next, ...fillRange(next.from, next.to, typedDate(patch.from), defaultRange(now)) }
+}
+
+/**
+ * サマリーの期間に変更を当てる。
+ *
+ * サマリーはリリースと期間を同時に並べるため、ガントと違って片方を入れてももう片方を空にしない。
+ *
+ * - 両端をそろって空で送るのは「今週」に戻す操作として扱う
+ * - 日付として読めない値は直前の値を保つ（`<input type="date">` は消去中に空文字を送ってくる）
+ * - 片方だけ入れたら、空いた側を今日を含む週で埋める
+ * - 結果が今日を含む週と同じなら、指定なしに戻す
+ */
+function patchSummaryRange(
+  prev: ViewFilter,
+  patch: Partial<ViewFilter>,
+  now: number
+): Pick<ViewFilter, 'summaryFrom' | 'summaryTo'> {
+  if (patch.summaryFrom === undefined && patch.summaryTo === undefined) {
+    return { summaryFrom: prev.summaryFrom, summaryTo: prev.summaryTo }
+  }
+  if (patch.summaryFrom === '' && patch.summaryTo === '') {
+    return NO_RANGE_SUMMARY
+  }
+  const { summaryFrom: typedFrom, summaryTo: typedTo } = patch
+  const from = typedDate(typedFrom) ? typedFrom : prev.summaryFrom
+  const to = typedDate(typedTo) ? typedTo : prev.summaryTo
+  if (from === '' && to === '') {
+    return NO_RANGE_SUMMARY
+  }
+  const thisWeek = summaryWeek(todayKey(now))
+  const range = fillRange(from, to, typedDate(typedFrom), summaryFillBase(from, to, thisWeek))
+  // 今週と同じ期間になったら（週のボタンで戻った、日付を手で入れたのどちらでも）指定を外す。
+  // 日付を残すと、そのブックマークが翌週も同じ週を開いてしまう。
+  if (range.from === thisWeek.from && range.to === thisWeek.to) {
+    return NO_RANGE_SUMMARY
+  }
+  return { summaryFrom: range.from, summaryTo: range.to }
+}
+
+/**
+ * サマリーの期間の空いた側を埋める週。
+ *
+ * 今週で埋めるのが基本だが、入れた日付が今週を越えると逆転して 1 日に縮んでしまう。
+ * そのときは入れた日付を含む週で埋める（来週の土曜を開始に入れたら、来週の金曜まで）。
+ */
+function summaryFillBase(
+  from: string,
+  to: string,
+  thisWeek: { from: string; to: string }
+): { from: string; to: string } {
+  return {
+    from: to !== '' && to < thisWeek.from ? summaryWeek(to).from : thisWeek.from,
+    to: from !== '' && from > thisWeek.to ? summaryWeek(from).to : thisWeek.to
+  }
+}
+
+/**
+ * 空いた日付を既定の期間で埋め、逆転と過大な期間を正す。
+ *
+ * 逆転したときは動かした側を優先し、もう片方をそろえる。
+ */
+function fillRange(
+  from: string,
+  to: string,
+  fromMoved: boolean,
+  base: { from: string; to: string }
+): { from: string; to: string } {
+  const start = from === '' ? base.from : from
+  const end = to === '' ? base.to : to
+  if (end >= start) {
+    return clampRange(start, end)
+  }
+  return fromMoved ? clampRange(start, start) : clampRange(end, end)
 }
 
 /** 表示条件を URL クエリ文字列へ書き出す。既定値と同じ項目は省略する。 */
@@ -280,8 +443,11 @@ export function filterToQuery(filter: ViewFilter, now: number = Date.now()): str
   // 表示期間は既定値と一致していても必ず書き出す。既定値は「今日」を基準に
   // 計算されるため、省略すると URL の意味が開いた日によって変わってしまい、
   // 共有した相手（や日をまたいだ自分のブックマーク）が別の期間を見ることになる。
-  set('from', filter.from)
-  set('to', filter.to)
+  // リリースを選んでいるときは期間を持たない（開始日と終了日はそろって空になる）ため、書き出さない。
+  if (filter.from !== '') {
+    set('from', filter.from)
+    set('to', filter.to)
+  }
   if (filter.keyword) {
     set('keyword', filter.keyword)
   }
@@ -298,5 +464,32 @@ export function filterToQuery(filter: ViewFilter, now: number = Date.now()): str
   if (filter.includeNoDate !== base.includeNoDate) {
     set('nodate', filter.includeNoDate ? '1' : '0')
   }
-  return parts.join('&')
+  // `next` と日付だけなので、ID の一覧と同じく符号化しない。
+  if (filter.releases.length > 0) {
+    parts.push(`release=${filter.releases.join(',')}`)
+  }
+  if (filter.view !== base.view) {
+    set('view', filter.view)
+  }
+  return [...parts, ...summaryQueryParts(filter)].join('&')
+}
+
+/**
+ * サマリーの項目をクエリへ書き出す。どれも数字・`next`・日付だけなので符号化しない。
+ *
+ * 期間は指定したときだけ書き出す。指定が無ければ開いた日の週を見るのが意図した使い方
+ * （毎週同じ URL で「今週」を開く）なので、ガントの期間とは扱いが逆になる。
+ */
+function summaryQueryParts(filter: ViewFilter): string[] {
+  const parts: string[] = []
+  if (filter.members.length > 0) {
+    parts.push(`members=${filter.members.join(',')}`)
+  }
+  if (filter.summaryReleases.length > 0) {
+    parts.push(`srelease=${filter.summaryReleases.join(',')}`)
+  }
+  if (filter.summaryFrom !== '') {
+    parts.push(`sfrom=${filter.summaryFrom}`, `sto=${filter.summaryTo}`)
+  }
+  return parts
 }

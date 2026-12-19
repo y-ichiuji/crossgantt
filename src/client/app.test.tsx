@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { makeIssue, MEMBERS, NOW, PROJECTS, STATUSES } from '../shared/test-fixtures'
+import { makeIssue, MEMBERS, NOW, PROJECTS, RELEASES, STATUSES } from '../shared/test-fixtures'
 import type { ApiEnvelope } from '../shared/types'
 import App from './app'
 import { loadFilterQuery, saveFilterQuery } from './filter-store'
@@ -10,8 +10,6 @@ import { installBootstrap, installScriptRun, removeBootstrap } from './test-util
 import type { ScriptRunCall, ScriptRunResponder, ScriptRunStub } from './test-utils'
 
 const VIEWER = { id: 42, userId: null, name: '山田太郎', space: 'example.backlog.jp' }
-
-const WEB_APP_URL = 'https://script.google.com/macros/s/deployment-id/exec'
 
 /** プロジェクトの初期選択は空なので、条件付きで開かれた状態を作るためのクエリ。 */
 const SELECTED_QUERY = 'projects=100,200'
@@ -44,6 +42,9 @@ function defaultResponder(loggedIn: boolean): ScriptRunResponder {
       }
       case 'statuses': {
         return ok(STATUSES)
+      }
+      case 'releases': {
+        return ok(RELEASES)
       }
       case 'holidays': {
         return ok([])
@@ -82,7 +83,7 @@ beforeEach(() => {
   // 待ち合わせのタイマーまで止めると waitFor が進まないため、Date だけを差し替える。
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
-  installBootstrap({ webAppUrl: WEB_APP_URL })
+  installBootstrap()
 })
 
 afterEach(() => {
@@ -148,7 +149,7 @@ describe('初期選択', () => {
 describe('ログイン済みの表示', () => {
   beforeEach(() => {
     // プロジェクトの初期選択は空なので、条件付きの URL で開かれた状態から始める。
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: SELECTED_QUERY })
+    installBootstrap({ query: SELECTED_QUERY })
     install(defaultResponder(true))
   })
 
@@ -286,7 +287,7 @@ describe('ログイン済みの表示', () => {
     // 取得が走らなかった回の指定を持ち越すと、無関係な操作でマスタごと
     // 取り直すことになる。
     removeBootstrap()
-    installBootstrap({ webAppUrl: WEB_APP_URL })
+    installBootstrap()
     const user = userEvent.setup()
     render(<App />)
 
@@ -313,7 +314,7 @@ describe('ログイン済みの表示', () => {
 
 describe('エラーの扱い', () => {
   it('課題取得に失敗したらメッセージを出す', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: SELECTED_QUERY })
+    installBootstrap({ query: SELECTED_QUERY })
     install((call) =>
       call.name === 'issues' ? failure(429, 'Backlog のレート制限に達しました') : defaultResponder(true)(call)
     )
@@ -334,7 +335,7 @@ describe('エラーの扱い', () => {
   })
 
   it('コールバックが返した理由コードを説明に変えて表示する', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, authError: 'state_expired' })
+    installBootstrap({ authError: 'state_expired' })
     install(defaultResponder(false))
 
     render(<App />)
@@ -343,7 +344,7 @@ describe('エラーの扱い', () => {
   })
 
   it('未知の理由コードでもコードを添えて表示する', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, authError: 'weird_thing' })
+    installBootstrap({ authError: 'weird_thing' })
     install(defaultResponder(false))
 
     render(<App />)
@@ -356,7 +357,7 @@ describe('エラーの扱い', () => {
     // オブジェクトで持つと `__proto__` がプロトタイプ側へ届き、文字列でない
     // 値が描画へ渡る。React は要素でないオブジェクトを子に受け取ると例外を
     // 投げ、境界が無いため画面ごと消える。共有リンク 1 本で起こせてしまう。
-    installBootstrap({ webAppUrl: WEB_APP_URL, authError: '__proto__' })
+    installBootstrap({ authError: '__proto__' })
     install(defaultResponder(false))
 
     render(<App />)
@@ -365,7 +366,7 @@ describe('エラーの扱い', () => {
   })
 
   it('OAuth 未設定のままログインしようとしたら理由を出す', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, configured: false })
+    installBootstrap({ configured: false })
     install(defaultResponder(false))
 
     const user = userEvent.setup()
@@ -382,7 +383,7 @@ describe('読み込み中の表示', () => {
     // 条件を変えた直後に何も起きていないように見えるのが元の不満なので、
     // 「取得中はチャートの上に出続ける」ことを確かめる。
     const pending: ((envelope: ApiEnvelope) => void)[] = []
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: SELECTED_QUERY })
+    installBootstrap({ query: SELECTED_QUERY })
     install((call) => {
       if (call.name !== 'issues' || call.params.refresh !== '1') {
         return defaultResponder(true)(call)
@@ -408,6 +409,40 @@ describe('読み込み中の表示', () => {
       expect(screen.queryByText('読み込み中…')).toBeNull()
     })
     expect(document.querySelector('[data-testid="gantt-scroller"]')?.getAttribute('data-loading')).toBe('false')
+  })
+
+  it('取得中にスクロールして絞り込みを畳んでも、結果が届けば表示へ戻す', async () => {
+    // 届いた結果が空だとスクロールするものが無くなり、戻すきっかけが来ないまま
+    // 絞り込みも再読込も押せなくなる。
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    installBootstrap({ query: SELECTED_QUERY })
+    install((call) => {
+      if (call.name !== 'issues' || call.params.refresh !== '1') {
+        return defaultResponder(true)(call)
+      }
+      return new Promise<ApiEnvelope>((resolve) => {
+        pending.push(resolve)
+      })
+    })
+
+    const user = userEvent.setup()
+    render(<App />)
+    const scroller = await screen.findByTestId('gantt-scroller')
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    const area = screen.getByRole('button', { name: '再読込' }).closest('[data-hidden]')
+
+    await user.click(screen.getByRole('button', { name: '再読込' }))
+    await screen.findByText('読み込み中…')
+    scroller.scrollTop = 200
+    fireEvent.scroll(scroller)
+    expect(area?.getAttribute('data-hidden')).toBe('true')
+
+    pending[0](ok({ issues: [], truncated: false, requestCount: 1, fetchedAt: new Date().toISOString() }))
+    await waitFor(() => {
+      expect(screen.queryByText('読み込み中…')).toBeNull()
+    })
+    expect(area?.getAttribute('data-hidden')).toBe('false')
   })
 })
 
@@ -436,7 +471,7 @@ describe('表示条件の保存と復元', () => {
 
   it('共有された URL のほうを優先する', async () => {
     await saveFilterQuery(VIEWER.space, 'projects=200&from=2026-09-01&to=2026-09-30')
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=100' })
+    installBootstrap({ query: 'projects=100' })
     install(defaultResponder(true))
 
     render(<App />)
@@ -453,7 +488,7 @@ describe('表示条件の保存と復元', () => {
     // ログインし直すたびに保存済みの条件が既定値で消える。
     const saved = 'projects=200&from=2026-09-01&to=2026-09-30&zoom=week'
     await saveFilterQuery(VIEWER.space, saved)
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'from=2026-10-01&to=2027-01-31' })
+    installBootstrap({ query: 'from=2026-10-01&to=2027-01-31' })
     install(defaultResponder(true))
 
     render(<App />)
@@ -465,7 +500,7 @@ describe('表示条件の保存と復元', () => {
   })
 
   it('変更した条件を保存する', async () => {
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: SELECTED_QUERY })
+    installBootstrap({ query: SELECTED_QUERY })
     install(defaultResponder(true))
 
     const user = userEvent.setup()
@@ -484,7 +519,7 @@ describe('表示条件の保存と復元', () => {
 describe('初期表示条件の復元', () => {
   it('サーバーから渡されたクエリを初期状態に反映する', async () => {
     // Apps Script の Web アプリでは、利用者が開いた URL は doGet だけが知っている。
-    installBootstrap({ webAppUrl: WEB_APP_URL, query: 'projects=200&group=project&zoom=day' })
+    installBootstrap({ query: 'projects=200&group=project&zoom=day' })
     install(defaultResponder(true))
 
     render(<App />)
@@ -495,5 +530,266 @@ describe('初期表示条件の復元', () => {
 
     expect((screen.getByLabelText('大項目') as unknown as HTMLSelectElement).value).toBe('project')
     expect(screen.getByRole('button', { name: '日' }).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('リリースでの絞り込み', () => {
+  it('「次回」を今日以降で最も近いリリース日に解決してから課題を取得する', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    // 一覧より先に取りに行って、絞り込みのない取得を挟まないこと。
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
+  })
+
+  it('リリースで絞っているときは、URL の期間ではなくリリースの課題が入る範囲を描く', async () => {
+    // 作った日の期間（2026 年 1〜3 月）のまま残ったブックマークを開いた状況。
+    installBootstrap({
+      query: 'projects=100&release=next&from=2026-01-01&to=2026-03-31'
+    })
+    install((call) =>
+      call.name === 'issues'
+        ? ok({
+            issues: [makeIssue({ releaseDates: ['2026-09-16'] })],
+            truncated: false,
+            noDateTruncated: false,
+            requestCount: 1,
+            fetchedAt: new Date().toISOString()
+          })
+        : defaultResponder(true)(call)
+    )
+
+    render(<App />)
+    // 今日（9 月）と次回のリリース日（9/16）が入るので、9 月の見出しが出る。
+    expect(await screen.findByText('2026年9月')).toBeDefined()
+    expect(screen.queryByText('2026年1月')).toBeNull()
+    await waitFor(() => {
+      expect(callsTo('holidays').at(-1)?.params.from).toBe('2026-09-01')
+    })
+  })
+
+  it('リリースで絞っているときは「完了を含む」を切り替えても取り直さない', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+    const user = userEvent.setup()
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    await user.click(screen.getByRole('checkbox', { name: '完了を含む' }))
+    // 完了した課題は常に取得しているので、行の出し方が変わるだけで取得は要らない。
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    expect(callsTo('issues')).toHaveLength(1)
+  })
+
+  it('ステータスの取得に失敗しても、届いたリリースの一覧で「次回」を解決する', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    install((call) => (call.name === 'statuses' ? failure(503, '一時的な失敗') : defaultResponder(true)(call)))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
+  })
+
+  it('次回には、期限を過ぎても完了していない課題が残るリリースも含め、今日を渡して一覧を取る', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    const leftover = { dueDate: '2026-09-01', milestones: [{ projectId: 100, name: 'v0.9' }], unfinished: true }
+    install((call) => (call.name === 'releases' ? ok([leftover, ...RELEASES]) : defaultResponder(true)(call)))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-01,2026-09-16')
+    expect(callsTo('releases')[0].params.today).toMatch(/^\d{4}-\d{2}-\d{2}$/u)
+  })
+
+  it('次回に当たるマイルストーンが無ければ、課題を取りに行かない', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    install((call) => (call.name === 'releases' ? ok([]) : defaultResponder(true)(call)))
+
+    render(<App />)
+    expect(await screen.findByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
+    expect(callsTo('issues')).toHaveLength(0)
+  })
+})
+
+describe('サマリー', () => {
+  /** 次回のマイルストーン（9/16）にも今週（9/5〜9/11）にも入る、山田さんの課題を返す。 */
+  function summaryResponder(): ScriptRunResponder {
+    return (call) =>
+      call.name === 'issues'
+        ? ok({
+            issues: [makeIssue({ releaseDates: ['2026-09-16'] })],
+            truncated: false,
+            noDateTruncated: false,
+            requestCount: 1,
+            fetchedAt: new Date().toISOString()
+          })
+        : defaultResponder(true)(call)
+  }
+
+  it('次回のマイルストーンと今週（土曜〜金曜）の 2 本を、完了した課題も含めて取得する', async () => {
+    installBootstrap({ query: 'projects=100&view=summary' })
+    install(summaryResponder())
+
+    render(<App />)
+    expect(await screen.findByRole('article', { name: '2026/9/16（水）' })).toBeDefined()
+    expect(screen.getByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeDefined()
+    const params = callsTo('issues').map((call) => call.params)
+    expect(params).toHaveLength(2)
+    expect(params[0]).toMatchObject({ releases: '2026-09-16' })
+    expect(params[1]).toMatchObject({ from: '2026-09-05', to: '2026-09-11', closed: '1' })
+    expect(params[1].releases).toBeUndefined()
+  })
+
+  it('マイルストーンの一覧を取れなかったことは、続く課題の取得が終わっても伝え続ける', async () => {
+    installBootstrap({ query: 'projects=100&view=summary' })
+    install((call) => (call.name === 'releases' ? failure(503, '一時的な失敗') : summaryResponder()(call)))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    // 期間の分を取り終えたあとも、失敗の理由が残っている。
+    await screen.findByRole('article', { name: '9/5（土）〜9/11（金）' })
+    expect(screen.getByRole('alert').textContent).toContain('一時的な失敗')
+  })
+
+  it('次回に当たるマイルストーンが無くても、期間の分は取得して出す', async () => {
+    installBootstrap({ query: 'projects=100&view=summary' })
+    install((call) => (call.name === 'releases' ? ok([]) : summaryResponder()(call)))
+
+    render(<App />)
+    expect(await screen.findByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    expect(callsTo('issues')[0].params).toMatchObject({ from: '2026-09-05', to: '2026-09-11' })
+  })
+
+  it('見ているメンバーで絞り、ガントの担当者・ステータス・キーワードは効かせない', async () => {
+    installBootstrap({
+      query: 'projects=100&assignees=20&statuses=処理中&keyword=API&members=10&view=summary'
+    })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(2)
+    })
+    for (const call of callsTo('issues')) {
+      expect(call.params.assigneeIds).toBe('10')
+      expect(call.params.statuses).toBeUndefined()
+      expect(call.params.keyword).toBeUndefined()
+    }
+
+    // ガントへ移ると、ガントの担当者・ステータス・キーワードが効く。
+    await user.click(screen.getByRole('button', { name: 'ガント' }))
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '20', keyword: 'API' })
+    })
+  })
+
+  it('マイルストーンの欄を押すと、その担当者とマイルストーンで絞ったガントへ移る', async () => {
+    installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(
+      await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの課題をガントで見る（/u })
+    )
+
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10', releases: '2026-09-16' })
+    })
+    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
+
+    // サマリーへ戻っても、見ているメンバーの組は崩れない。
+    await user.click(screen.getByRole('button', { name: 'サマリー' }))
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10,20')
+    })
+  })
+
+  it('期間の欄を押すと、その担当者と期間で絞ったガントへ移る', async () => {
+    installBootstrap({
+      query: 'projects=100&release=next&statuses=処理中&keyword=API&view=summary'
+    })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /^山田太郎 の今週の課題をガントで見る（/u }))
+
+    // 欄の件数と同じ一覧になるよう、完了した課題も含め、ステータスとキーワードを外して取る。
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({
+        assigneeIds: '10',
+        from: '2026-09-05',
+        to: '2026-09-11',
+        closed: '1'
+      })
+    })
+    const params = callsTo('issues').at(-1)?.params
+    // ガントのマイルストーンの絞り込みも外れる。
+    expect(params?.releases).toBeUndefined()
+    expect(params?.statuses).toBeUndefined()
+    expect(params?.keyword).toBeUndefined()
+    expect((screen.getByLabelText('完了を含む') as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('リリースを選ぶと期間を空にし、日付を入れるとリリースを外す', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    const from = (await screen.findByLabelText('開始')) as HTMLInputElement
+    expect(from.value).toBe('')
+    fireEvent.change(from, { target: { value: '2026-10-01' } })
+    expect(from.value).toBe('2026-10-01')
+    // 空いていた終了日は既定の期間で埋める（今月の初めから 3 か月後の月末）。
+    expect((screen.getByLabelText('終了') as HTMLInputElement).value).toBe('2026-12-31')
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ from: '2026-10-01', to: '2026-12-31' })
+    })
+    expect(callsTo('issues').at(-1)?.params.releases).toBeUndefined()
+  })
+
+  it('期間とリリースが両方入った古い URL は、リリースを採る', async () => {
+    installBootstrap({ query: 'projects=100&release=next&from=2026-01-01&to=2026-03-31' })
+    install(defaultResponder(true))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(1)
+    })
+    expect(callsTo('issues')[0].params.releases).toBe('2026-09-16')
+    expect((screen.getByLabelText('開始') as HTMLInputElement).value).toBe('')
+  })
+
+  it('表示条件をアドレスバーの URL へ書き出す', async () => {
+    installBootstrap({ query: 'projects=100&release=next' })
+    install(defaultResponder(true))
+    const replace = vi.fn()
+    const carrier = window as unknown as { google: { script: Record<string, unknown> } }
+    carrier.google.script.history = { replace }
+
+    render(<App />)
+    await waitFor(() => {
+      expect(replace).toHaveBeenCalled()
+    })
+    expect(replace.mock.lastCall?.[1]).toMatchObject({ projects: '100', release: 'next' })
   })
 })
