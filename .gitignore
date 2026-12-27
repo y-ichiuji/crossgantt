@@ -38,6 +38,10 @@ lerna-debug.log*
 # local agent settings
 .claude/settings.local.json
 
+# Claude Code が作る作業用の worktree。リポジトリの複製なので、oxlint が中の .oxlintrc.json を
+# 入れ子の設定として読み、同じ名前の jsPlugins を二重に登録しようとして失敗する
+.claude/worktrees/
+
 # agent skills are fetched locally, not committed
 .agents/
 .claude/skills/

@@ -59,6 +59,8 @@
     "unstyled",
     "unthrown",
     "vitest",
+    "worktree",
+    "worktrees",
     "zunda"
   ],
   "ignoreRegExpList": ["/[\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Han}ー－、。「」（）]+/gu"]

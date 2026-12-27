@@ -118,6 +118,36 @@ function isGithubWorkflow(file) {
   return path.dirname(file).split(path.sep).join('/') === GITHUB_WORKFLOW_DIR
 }
 
+/** Claude Code が worktree を作るディレクトリ。 */
+const WORKTREES_DIR = path.join('.claude', 'worktrees')
+
+/**
+ * 検査の基準にするチェックアウトのルートを返す。
+ *
+ * Claude Code の worktree（`.claude/worktrees/<name>/`）で作業していても、
+ * `CLAUDE_PROJECT_DIR` は本体のルートを指す。本体から worktree 内のファイルを
+ * 検査すると、oxlint は worktree の `.oxlintrc.json` を入れ子の設定として読んで
+ * jsPlugins を二重に登録しようとして失敗し、cspell は `.gitignore` に従って
+ * ファイルを読み飛ばす。そのため worktree 内のファイルはその worktree を基準にする。
+ *
+ * 基準にしたディレクトリの `node_modules/.bin` とスクリプトを実行するため、
+ * worktree の置き場所にあるものだけを認め、それ以外は本体のルートを返す。
+ * プロジェクト内に置かれた無関係なリポジトリのコードを実行しないためである。
+ *
+ * @param {string} file
+ * @param {string} projectDir
+ */
+function findCheckoutRoot(file, projectDir) {
+  const worktreesDir = path.join(projectDir, WORKTREES_DIR)
+  const relative = path.relative(worktreesDir, file)
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    return projectDir
+  }
+
+  const worktree = path.join(worktreesDir, relative.split(path.sep)[0])
+  return existsSync(path.join(worktree, '.git')) ? worktree : projectDir
+}
+
 /** 標準入力を最後まで読む。 */
 async function readStdin() {
   const chunks = []
@@ -137,10 +167,11 @@ async function readStdin() {
  * @param {string} command
  * @param {string[]} args
  * @param {string} cwd
+ * @param {string} binDir `node_modules/.bin` を持つディレクトリ
  * @returns {{ status: number | null, stdout: string | null, stderr: string | null }}
  */
-function run(command, args, cwd) {
-  return spawnSync(path.join(cwd, 'node_modules', '.bin', command), args, {
+function run(command, args, cwd, binDir) {
+  return spawnSync(path.join(binDir, 'node_modules', '.bin', command), args, {
     cwd,
     encoding: 'utf8'
   })
@@ -183,24 +214,30 @@ if (!existsSync(filePath)) {
   process.exit(0)
 }
 
-if (hasExtension(relative, FORMAT_EXTENSIONS)) {
-  run('oxfmt', [relative], projectDir)
+const projectRoot = path.resolve(projectDir)
+const checkoutDir = findCheckoutRoot(path.resolve(filePath), projectRoot)
+// worktree でまだ依存を入れていなければ本体のものを使う。
+const binDir = existsSync(path.join(checkoutDir, 'node_modules', '.bin')) ? checkoutDir : projectRoot
+const target = path.relative(checkoutDir, filePath)
+
+if (hasExtension(target, FORMAT_EXTENSIONS)) {
+  run('oxfmt', [target], checkoutDir, binDir)
 }
 
 const failures = []
 for (const linter of LINTERS) {
-  if (!linter.appliesTo(relative)) {
+  if (!linter.appliesTo(target)) {
     continue
   }
 
-  const args = linter.args(relative)
+  const args = linter.args(target)
   const label = 'command' in linter ? linter.command : linter.script
   const result =
-    'command' in linter ? run(linter.command, args, projectDir) : runScript(linter.script, args, projectDir)
+    'command' in linter ? run(linter.command, args, checkoutDir, binDir) : runScript(linter.script, args, checkoutDir)
 
   if (result.status !== 0) {
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
-    failures.push(`${label} が ${relative} で問題を報告しました。修正してください。\n\n${output}`)
+    failures.push(`${label} が ${target} で問題を報告しました。修正してください。\n\n${output}`)
   }
 }
 
