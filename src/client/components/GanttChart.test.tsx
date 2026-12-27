@@ -117,7 +117,7 @@ describe('バーの描画', () => {
   })
 
   it('日付の無い課題はマイルストーンの期限日のマーカーとして描き、日付未設定には数えない', () => {
-    setup([makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2026-09-20' })], { includeNoDate: true })
+    setup([makeIssue({ startDate: null, dueDate: null, releaseDates: ['2026-09-20'] })], { includeNoDate: true })
     const bar = document.querySelector('[data-testid="gantt-bar"]')
     expect(bar?.getAttribute('data-kind')).toBe('milestone-marker')
     expect(bar?.getAttribute('aria-label')).toContain('マイルストーン期限 9/20')
@@ -125,7 +125,7 @@ describe('バーの描画', () => {
   })
 
   it('マイルストーンの期限日が表示期間の外なら、日付未設定の一覧へ回す', () => {
-    setup([makeIssue({ startDate: null, dueDate: null, milestoneDueDate: '2027-03-31' })], { includeNoDate: true })
+    setup([makeIssue({ startDate: null, dueDate: null, releaseDates: ['2027-03-31'] })], { includeNoDate: true })
     expect(document.querySelector('[data-testid="gantt-bar"]')).toBeNull()
     expect(screen.getByRole('button', { name: /日付未設定の課題 1件/u })).toBeDefined()
   })
@@ -497,7 +497,7 @@ describe('子課題の開閉', () => {
 
   it('表示期間の外にある子課題はバーを描かず、印を付けた行として出す', async () => {
     // 期間の端へ寄せて描くと、そこが期日であるかのように見えてしまう。
-    const outside = makeIssue({ ...CHILD, startDate: null, dueDate: null, milestoneDueDate: '2027-03-31' })
+    const outside = makeIssue({ ...CHILD, startDate: null, dueDate: null, releaseDates: ['2027-03-31'] })
     const { user } = setup([PARENT, outside], { includeNoDate: true })
     await user.click(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' }))
     expect(document.querySelectorAll('[data-testid="gantt-bar"]')).toHaveLength(1)
@@ -512,5 +512,124 @@ describe('子課題の開閉', () => {
     // 開いた子課題 PJA-2 の行には、祖先の PJA-1 へ戻る開閉ボタンを出さない。
     // 通常の一覧の PJA-2 の行のぶんだけが残る。
     expect(screen.getAllByRole('button', { name: /PJA-2 の子課題/u })).toHaveLength(1)
+  })
+})
+
+describe('リリースで絞り込んでいるとき', () => {
+  const RELEASE = '2026-09-16'
+
+  function setupRelease(issues: GanttIssue[], filter: Partial<ViewFilter> = {}, holidays: Holiday[] = []) {
+    render(
+      <GanttChart
+        issues={issues}
+        filter={{ ...FILTER, groupBy: ['release', 'assignee'], ...filter }}
+        today={TODAY}
+        projectNames={{ 100: 'PJA プロジェクトA' }}
+        holidays={holidays}
+        loading={false}
+        releaseDates={[RELEASE]}
+        releaseMilestones={{ [RELEASE]: 'PJA v1.0' }}
+        releaseMarks={[
+          { dueDate: RELEASE, milestones: ['PJA v1.0', 'PJB 2026.09'] },
+          { dueDate: '2026-09-30', milestones: ['PJA v1.1'] }
+        ]}
+      />
+    )
+  }
+
+  /** リリース日の印を付けた目盛り。 */
+  const releaseTicks = () => [...document.querySelectorAll<HTMLElement>('[data-release="true"]')]
+
+  const OPEN = makeIssue({ id: 1, issueKey: 'PJA-1', releaseDates: [RELEASE] })
+  const CLOSED = makeIssue({ id: 3, issueKey: 'PJA-3', releaseDates: [RELEASE], isClosed: true, statusName: '完了' })
+  // 表示期間（9 月から 12 月）の外にあっても、リリースの課題なので行に出す。
+  const LATER = makeIssue({
+    id: 4,
+    issueKey: 'PJA-4',
+    releaseDates: [RELEASE],
+    startDate: '2027-02-01',
+    dueDate: '2027-02-10',
+    statusName: 'Review'
+  })
+
+  it('ステータスかキーワードで絞っている間は、見出しに完了数と進捗を出さない', () => {
+    setupRelease([OPEN, LATER], { statusNames: ['処理中'] })
+    const [releaseHeader, assigneeHeader] = screen.getAllByTestId('group-progress')
+    // 完了した課題を取得していないことがあり、完了数が実際より低く出るため。
+    expect(within(releaseHeader).queryByText(/^完了 /u)).toBeNull()
+    expect(within(releaseHeader).getByText('あと 6 日')).toBeDefined()
+    expect(within(releaseHeader).getByText(/完了数は出しません/u)).toBeDefined()
+    expect(within(assigneeHeader).queryByText(/^完了 /u)).toBeNull()
+  })
+
+  it('リリースの見出しに残り日数と進み具合を出す', () => {
+    setupRelease([OPEN, CLOSED, LATER])
+    const [releaseHeader] = screen.getAllByTestId('group-progress')
+    expect(within(releaseHeader).getByText('あと 6 日')).toBeDefined()
+    expect(within(releaseHeader).getByText('完了 1 / 全 3')).toBeDefined()
+    expect(within(releaseHeader).getByText('レビュー待ち 1')).toBeDefined()
+    expect(within(releaseHeader).getByText('PJA v1.0')).toBeDefined()
+    expect(screen.getByText('2026/9/16（水） マイルストーン')).toBeDefined()
+  })
+
+  it('表示期間の外の課題も行に出し、完了した課題は「完了を含む」まで行に出さない', () => {
+    setupRelease([OPEN, CLOSED, LATER])
+    expect(screen.getByText('PJA-4')).toBeDefined()
+    expect(screen.queryByText('PJA-3')).toBeNull()
+  })
+
+  it('「完了を含む」なら完了した課題の行も出す', () => {
+    setupRelease([OPEN, CLOSED], { includeClosed: true })
+    expect(screen.getByText('PJA-3')).toBeDefined()
+  })
+
+  it('レビュー待ちの課題に印を付ける', () => {
+    setupRelease([OPEN, LATER])
+    expect(screen.getAllByText('レビュー')).toHaveLength(1)
+  })
+
+  it('リリース日の目盛りに印を付け、どのマイルストーンかを説明に出す', () => {
+    setupRelease([OPEN])
+    const ticks = releaseTicks()
+    expect(ticks).toHaveLength(2)
+    expect(ticks[0].title).toBe('2026/9/16（水） マイルストーン期限\nPJA v1.0\nPJB 2026.09')
+  })
+
+  it('祝日と重なったリリース日は、祝日名とリリースを両方出す', () => {
+    setupRelease([OPEN], {}, [{ dateKey: RELEASE, name: '架空の祝日' }])
+    expect(releaseTicks()[0].title).toBe('架空の祝日\n2026/9/16（水） マイルストーン期限\nPJA v1.0\nPJB 2026.09')
+  })
+
+  it('週ズームでは、リリース日を含む週の目盛りに印を付ける', () => {
+    setupRelease([OPEN], { zoom: 'week' })
+    const ticks = releaseTicks()
+    // 9/16 と 9/30 は別の週に入る。
+    expect(ticks).toHaveLength(2)
+    expect(ticks[0].title).toContain('2026/9/16（水） マイルストーン期限')
+  })
+
+  it('リリースに課題が無ければ案内を出す', () => {
+    setupRelease([])
+    expect(screen.getByText('選んだマイルストーンに課題がありません。')).toBeDefined()
+  })
+
+  it('完了した子課題は「完了を含む」まで親の下にも出さない', () => {
+    const closedChild = makeIssue({ ...CLOSED, id: 5, issueKey: 'PJA-5', parentIssueId: 1 })
+    setupRelease([OPEN, closedChild])
+    expect(screen.queryByRole('button', { name: /PJA-1 の子課題/u })).toBeNull()
+  })
+
+  it('「完了を含む」なら完了した子課題も親の下に開ける', () => {
+    const closedChild = makeIssue({ ...CLOSED, id: 5, issueKey: 'PJA-5', parentIssueId: 1 })
+    setupRelease([OPEN, closedChild], { includeClosed: true })
+    expect(screen.getByRole('button', { name: 'PJA-1 の子課題 1件' })).toBeDefined()
+  })
+})
+
+describe('選んだリリースに当たる期限日が無いとき', () => {
+  it('表示期間ではなくリリースの選択を見直すよう案内する', () => {
+    setup([], { releases: ['next'] })
+    expect(screen.getByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
   })
 })

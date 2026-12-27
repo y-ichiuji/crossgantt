@@ -35,8 +35,6 @@ const LOCK_TIMEOUT_MS = 30_000
 export type GasSettings = {
   /** クライアント ID かシークレットが未設定なら null。 */
   oauth: OAuthConfig | null
-  /** Web アプリの URL。URL 共有の機能を廃止したため、クライアントでは使っていない。 */
-  webAppUrl: string
 }
 
 /** ヘッダー名を小文字に揃え、複数値はカンマで連結する。 */
@@ -159,14 +157,13 @@ export function resolveSettings(): GasSettings {
   const clientId = properties.getProperty(PROPERTY_CLIENT_ID) ?? ''
   const clientSecret = properties.getProperty(PROPERTY_CLIENT_SECRET) ?? ''
   // Backlog に登録したリダイレクト URI と完全に一致させる必要がある。
+  // `WEB_APP_URL` は、`OAUTH_REDIRECT_URI` を設定していない古い環境のための代わりとしてだけ読む。
   const redirectUri =
     properties.getProperty(PROPERTY_REDIRECT_URI) ?? properties.getProperty(PROPERTY_WEB_APP_URL) ?? ''
-  const webAppUrl = properties.getProperty(PROPERTY_WEB_APP_URL) ?? redirectUri
 
   return {
     // リダイレクト URI が無いと認可を始められないため、未設定は未完了として扱う。
-    oauth: clientId && clientSecret && redirectUri ? { clientId, clientSecret, redirectUri } : null,
-    webAppUrl
+    oauth: clientId && clientSecret && redirectUri ? { clientId, clientSecret, redirectUri } : null
   }
 }
 

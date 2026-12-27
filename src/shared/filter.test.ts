@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { diffDays } from './date'
 import {
+  applyFilterPatch,
   clampRange,
   defaultFilter,
   defaultRange,
@@ -194,5 +195,213 @@ describe('filterToQuery', () => {
     // 以前は `URLSearchParams` が組み立てていたため、空白が `+` になっている
     // 値が IndexedDB に残っている。
     expect(parseFilter('keyword=a+b&from=2026-10-01&to=2026-11-30', NOW).keyword).toBe('a b')
+  })
+})
+
+describe('リリースと表示形式', () => {
+  it('既定ではリリースで絞らず、ガントを表示し、どちらもクエリに書かない', () => {
+    const filter = defaultFilter(NOW)
+    expect(filter.releases).toEqual([])
+    expect(filter.view).toBe('gantt')
+    const query = filterToQuery(filter, NOW)
+    expect(query).not.toContain('release=')
+    expect(query).not.toContain('view=')
+  })
+
+  it('朝会用の URL を往復できる', () => {
+    const filter = {
+      ...defaultFilter(NOW),
+      releases: ['next', '2026-09-30'],
+      view: 'summary' as const,
+      groupBy: ['release' as const, 'assignee' as const]
+    }
+    const query = filterToQuery(filter, NOW)
+    expect(query).toContain('release=next,2026-09-30')
+    expect(query).toContain('group=release,assignee')
+    const restored = parseFilter(query, NOW)
+    expect(restored.releases).toEqual(['next', '2026-09-30'])
+    expect(restored.view).toBe('summary')
+    expect(restored.groupBy).toEqual(['release', 'assignee'])
+  })
+
+  it('解釈できないリリースと表示形式は既定へ戻す', () => {
+    const restored = parseFilter('release=latest,2026-02-30&view=table', NOW)
+    expect(restored.releases).toEqual([])
+    expect(restored.view).toBe('gantt')
+  })
+
+  it('リリースと期間が両方入った URL はリリースを採り、期間を空にする', () => {
+    const restored = parseFilter('release=next&from=2026-01-01&to=2026-03-31', NOW)
+    expect(restored.releases).toEqual(['next'])
+    expect(restored.from).toBe('')
+    expect(restored.to).toBe('')
+    // 書き出すときも期間を落とす。
+    expect(filterToQuery(restored, NOW)).not.toContain('from=')
+  })
+})
+
+describe('applyFilterPatch', () => {
+  const ranged = { ...defaultFilter(NOW), from: '2026-10-01', to: '2026-10-31' }
+  const released = { ...defaultFilter(NOW), releases: ['next'], from: '', to: '' }
+
+  it('リリースを選ぶと期間を空にする', () => {
+    const next = applyFilterPatch(ranged, { releases: ['next'] }, NOW)
+    expect(next).toMatchObject({ releases: ['next'], from: '', to: '' })
+  })
+
+  it('日付を入れるとリリースを外し、空いた側を既定の期間で埋める', () => {
+    expect(applyFilterPatch(released, { from: '2026-10-01' }, NOW)).toMatchObject({
+      releases: [],
+      from: '2026-10-01',
+      to: '2026-12-31'
+    })
+    expect(applyFilterPatch(released, { to: '2026-10-15' }, NOW)).toMatchObject({
+      releases: [],
+      from: '2026-09-01',
+      to: '2026-10-15'
+    })
+  })
+
+  it('埋めた側と逆転したら、入れた側にそろえる', () => {
+    expect(applyFilterPatch(released, { from: '2027-02-01' }, NOW)).toMatchObject({
+      from: '2027-02-01',
+      to: '2027-02-01'
+    })
+  })
+
+  it('リリースを全部外したら、既定の期間に戻す', () => {
+    expect(applyFilterPatch(released, { releases: [] }, NOW)).toMatchObject({
+      releases: [],
+      from: '2026-09-01',
+      to: '2026-12-31'
+    })
+  })
+
+  it('入力途中の空文字や壊れた日付は取り込まず、リリースも外さない', () => {
+    expect(applyFilterPatch(ranged, { from: '' }, NOW)).toMatchObject({ from: '2026-10-01', to: '2026-10-31' })
+    expect(applyFilterPatch(released, { from: '2026-13-01' }, NOW)).toMatchObject({
+      releases: ['next'],
+      from: '',
+      to: ''
+    })
+  })
+
+  it('期間の逆転は動かした側を優先してそろえ、長すぎる期間は上限まで詰める', () => {
+    expect(applyFilterPatch(ranged, { to: '2026-09-15' }, NOW)).toMatchObject({ from: '2026-09-15', to: '2026-09-15' })
+    expect(applyFilterPatch(ranged, { from: '2026-11-15' }, NOW)).toMatchObject({
+      from: '2026-11-15',
+      to: '2026-11-15'
+    })
+    const long = applyFilterPatch(ranged, { to: '2099-12-31' }, NOW)
+    expect(diffDays(long.from, long.to) + 1).toBe(MAX_RANGE_DAYS)
+  })
+
+  it('期間に関係ない変更では、リリースも期間もそのまま保つ', () => {
+    expect(applyFilterPatch(released, { zoom: 'week' }, NOW)).toMatchObject({ releases: ['next'], from: '', to: '' })
+    expect(applyFilterPatch(ranged, { view: 'summary' }, NOW)).toMatchObject({ from: '2026-10-01', to: '2026-10-31' })
+  })
+
+  it('グルーピングを空にする変更は取り込まない', () => {
+    expect(applyFilterPatch(ranged, { groupBy: [] }, NOW).groupBy).toEqual(ranged.groupBy)
+  })
+})
+
+describe('サマリーの表示条件', () => {
+  it('既定ではメンバー・マイルストーン・期間を指定せず、クエリにも書かない', () => {
+    const filter = defaultFilter(NOW)
+    expect(filter).toMatchObject({ members: [], summaryReleases: [], summaryFrom: '', summaryTo: '' })
+    const query = filterToQuery(filter, NOW)
+    expect(query).not.toMatch(/members=|srelease=|sfrom=|sto=/u)
+  })
+
+  it('ガントの条件とは別に往復できる', () => {
+    const filter = {
+      ...defaultFilter(NOW),
+      releases: ['2026-09-16'],
+      from: '',
+      to: '',
+      members: [30, 10],
+      summaryReleases: ['2026-09-30'],
+      summaryFrom: '2026-08-29',
+      summaryTo: '2026-09-04'
+    }
+    const restored = parseFilter(filterToQuery(filter, NOW), NOW)
+    expect(restored).toMatchObject({
+      releases: ['2026-09-16'],
+      from: '',
+      members: [10, 30],
+      summaryReleases: ['2026-09-30'],
+      summaryFrom: '2026-08-29',
+      summaryTo: '2026-09-04'
+    })
+  })
+
+  it('期間は両端がそろって読めるときだけ採る', () => {
+    expect(parseFilter('sfrom=2026-09-12', NOW)).toMatchObject({ summaryFrom: '', summaryTo: '' })
+    expect(parseFilter('sfrom=2026-09-12&sto=2026-02-30', NOW)).toMatchObject({ summaryFrom: '', summaryTo: '' })
+    // 逆転は正す。
+    expect(parseFilter('sfrom=2026-09-12&sto=2026-09-01', NOW)).toMatchObject({
+      summaryFrom: '2026-09-12',
+      summaryTo: '2026-09-12'
+    })
+  })
+
+  it('サマリーの期間を入れても、マイルストーンもガントの期間も外さない', () => {
+    const base = { ...defaultFilter(NOW), summaryReleases: ['2026-09-30'] }
+    const next = applyFilterPatch(base, { summaryFrom: '2026-09-12', summaryTo: '2026-09-18' }, NOW)
+    expect(next).toMatchObject({
+      summaryReleases: ['2026-09-30'],
+      summaryFrom: '2026-09-12',
+      summaryTo: '2026-09-18',
+      from: base.from,
+      to: base.to
+    })
+  })
+
+  it('片方だけ入れたら、空いた側を今週（土曜〜金曜）で埋める', () => {
+    const base = defaultFilter(NOW)
+    expect(applyFilterPatch(base, { summaryFrom: '2026-09-01' }, NOW)).toMatchObject({
+      summaryFrom: '2026-09-01',
+      summaryTo: '2026-09-11'
+    })
+    expect(applyFilterPatch(base, { summaryTo: '2026-09-30' }, NOW)).toMatchObject({
+      summaryFrom: '2026-09-05',
+      summaryTo: '2026-09-30'
+    })
+  })
+
+  it('入れた日付が今週を越えたら、空いた側はその日を含む週で埋める（1 日に縮めない）', () => {
+    const base = defaultFilter(NOW)
+    expect(applyFilterPatch(base, { summaryFrom: '2026-09-19' }, NOW)).toMatchObject({
+      summaryFrom: '2026-09-19',
+      summaryTo: '2026-09-25'
+    })
+    expect(applyFilterPatch(base, { summaryTo: '2026-08-27' }, NOW)).toMatchObject({
+      summaryFrom: '2026-08-22',
+      summaryTo: '2026-08-27'
+    })
+  })
+
+  it('今週と同じ期間になったら、週のボタンでも手で入れた日付でも指定を外す', () => {
+    const lastWeek = { ...defaultFilter(NOW), summaryFrom: '2026-08-29', summaryTo: '2026-09-04' }
+    expect(applyFilterPatch(lastWeek, { summaryFrom: '2026-09-05', summaryTo: '2026-09-11' }, NOW)).toMatchObject({
+      summaryFrom: '',
+      summaryTo: ''
+    })
+    // 片方ずつ手で入れても、そろった時点で外す。
+    const typed = applyFilterPatch(defaultFilter(NOW), { summaryFrom: '2026-09-05' }, NOW)
+    expect(typed).toMatchObject({ summaryFrom: '', summaryTo: '' })
+  })
+
+  it('両端を空で送ると今週に戻し、入力途中の空文字は取り込まない', () => {
+    const set = { ...defaultFilter(NOW), summaryFrom: '2026-09-12', summaryTo: '2026-09-18' }
+    expect(applyFilterPatch(set, { summaryFrom: '', summaryTo: '' }, NOW)).toMatchObject({
+      summaryFrom: '',
+      summaryTo: ''
+    })
+    expect(applyFilterPatch(set, { summaryFrom: '' }, NOW)).toMatchObject({
+      summaryFrom: '2026-09-12',
+      summaryTo: '2026-09-18'
+    })
   })
 })

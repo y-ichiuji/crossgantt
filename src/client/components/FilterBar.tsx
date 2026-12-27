@@ -1,10 +1,25 @@
-import type { ReactNode } from 'react'
-
 // 型としてだけ参照する（段数の照合に使う）ので、実行時の import は増やさない。
 import type { MAX_GROUP_DEPTH } from '../../shared/filter'
 import { projectColor } from '../../shared/gantt'
-import type { GroupBy, MemberSummary, ProjectSummary, StatusGroup, ViewFilter, Zoom } from '../../shared/types'
+import {
+  describeMilestones,
+  formatReleaseDate,
+  NEXT_RELEASE,
+  nextReleaseDates,
+  parseReleaseTokens
+} from '../../shared/release'
+import { resolveSummaryPeriod, shiftWeek } from '../../shared/summary-period'
+import type {
+  GroupBy,
+  MemberSummary,
+  ProjectSummary,
+  ReleaseSummary,
+  StatusGroup,
+  ViewFilter,
+  Zoom
+} from '../../shared/types'
 import { MultiSelect } from './MultiSelect'
+import type { MultiSelectOption } from './MultiSelect'
 
 import styles from './FilterBar.module.css'
 
@@ -14,16 +29,59 @@ type Props = {
   projects: ProjectSummary[]
   members: MemberSummary[]
   statuses: StatusGroup[]
+  /** 選択中のプロジェクトにあるリリース。 */
+  releases: ReleaseSummary[]
+  /** JST における今日。「次回」がどの日に当たるかを出すために使う。 */
+  today: string
   loading: boolean
-  /** 右端に並べる操作ボタン（再読込・ログアウトなど）。 */
-  actions?: ReactNode
 }
 
 const GROUP_LABELS: Record<GroupBy, string> = {
   assignee: '担当者別',
   project: 'プロジェクト別',
   milestone: 'マイルストーン別',
+  release: 'マイルストーン期限日別',
   category: 'カテゴリ別'
+}
+
+/**
+ * リリースの選択肢。先頭に「次回」を置き、続けて期限日の昇順に並べる。
+ *
+ * 期限日の下に、どのプロジェクトのどのマイルストーンかを添える。日付だけでは、
+ * 同じ日に期限を迎えるマイルストーンのどれを選んでいるのか分からない。
+ *
+ * 選択済みの日付が一覧に無い（共有 URL で開いた、マイルストーンがアーカイブされた）
+ * ときも、外せるように選択肢へ残す。
+ */
+function releaseOptions(
+  releases: ReleaseSummary[],
+  selected: string[],
+  today: string,
+  projects: readonly ProjectSummary[]
+): MultiSelectOption[] {
+  const projectKeys = Object.fromEntries(projects.map((project) => [project.id, project.projectKey]))
+  const dates = new Set(releases.map((release) => release.dueDate))
+  const extra = selected.filter((value) => value !== NEXT_RELEASE && !dates.has(value))
+  const dated = [
+    ...releases.map((release) => ({
+      value: release.dueDate,
+      // 期限を過ぎても終わっていないことを、日付で選ぶときにも分かるようにする。
+      label: release.unfinished
+        ? `${formatReleaseDate(release.dueDate)} 未完了あり`
+        : formatReleaseDate(release.dueDate),
+      description: describeMilestones(release, projectKeys)
+    })),
+    ...extra.map((date) => ({ value: date, label: formatReleaseDate(date) }))
+  ].toSorted((a, b) => a.value.localeCompare(b.value))
+  return [{ value: NEXT_RELEASE, label: nextLabel(nextReleaseDates(releases, today)) }, ...dated]
+}
+
+/** 「次回」の選択肢の表記。期限を過ぎて残っているリリースも含むときは、日付を並べる。 */
+function nextLabel(dates: readonly string[]): string {
+  if (dates.length === 0) {
+    return '次回（予定なし）'
+  }
+  return `次回（${dates.map(formatReleaseDate).join('・')}）`
 }
 
 /**
@@ -62,8 +120,14 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
   return [...axes.slice(0, depth), axis, ...axes.slice(depth + 1).filter((value) => value !== axis)]
 }
 
-/** 表示条件を操作するツールバー。 */
-export function FilterBar({ filter, onChange, projects, members, statuses, loading, actions }: Props) {
+/**
+ * 表示条件を操作するツールバー。
+ *
+ * ページごとに中身を変える。サマリーは見ているメンバーについてマイルストーンと期間を並べて
+ * 数える画面なので、プロジェクト・見ているメンバー・マイルストーン・期間だけを出す。
+ * ステータスやキーワードで絞ると完了した課題が抜けて進み具合が崩れるため、サマリーには出さない。
+ */
+export function FilterBar({ filter, onChange, projects, members, statuses, releases, today, loading }: Props) {
   return (
     <div className={styles.bar}>
       <MultiSelect
@@ -79,6 +143,157 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         onChange={(values) => onChange({ projectIds: values.map(Number) })}
       />
 
+      {filter.view === 'summary' ? (
+        <SummaryControls
+          filter={filter}
+          onChange={onChange}
+          projects={projects}
+          members={members}
+          releases={releases}
+          today={today}
+          loading={loading}
+        />
+      ) : (
+        <GanttControls
+          filter={filter}
+          onChange={onChange}
+          projects={projects}
+          members={members}
+          statuses={statuses}
+          releases={releases}
+          today={today}
+          loading={loading}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * サマリーの絞り込み。値はガントとは別に持つ（`members` / `summaryReleases` / `summaryFrom` / `summaryTo`）。
+ *
+ * マイルストーンも期間も、空なら既定（「次回」と今週）で数える。既定で数えていることが分かるよう、
+ * マイルストーンの欄には「次回」の日付を、期間の欄には今週の日付を薄く出す。
+ */
+function SummaryControls({ filter, onChange, projects, members, releases, today, loading }: Omit<Props, 'statuses'>) {
+  const isDefaultPeriod = filter.summaryFrom === ''
+  const period = resolveSummaryPeriod(filter.summaryFrom, filter.summaryTo, today)
+  const periodHint = isDefaultPeriod ? '指定しないときは、今週（土曜〜金曜）で数えます' : undefined
+  // 今週に戻ったときに指定を外すのは `applyFilterPatch` が受け持つ。
+  const goWeek = (weeks: number) => {
+    const target = shiftWeek(period, weeks)
+    onChange({ summaryFrom: target.from, summaryTo: target.to })
+  }
+  return (
+    <>
+      <MultiSelect
+        label="見ているメンバー"
+        emptyLabel="全員"
+        searchable
+        options={members.map((member) => ({ value: String(member.id), label: member.name }))}
+        selected={filter.members.map(String)}
+        onChange={(values) => onChange({ members: values.map(Number) })}
+        disabled={loading}
+      />
+
+      <MultiSelect
+        label="マイルストーン"
+        emptyLabel={nextLabel(nextReleaseDates(releases, today))}
+        searchable
+        options={releaseOptions(releases, filter.summaryReleases, today, projects)}
+        selected={filter.summaryReleases}
+        onChange={(values) => onChange({ summaryReleases: parseReleaseTokens(values) })}
+        disabled={loading}
+      />
+
+      <label className={styles.field}>
+        <span className={styles.label}>開始</span>
+        <input
+          type="date"
+          className={styles.input}
+          value={period.from}
+          data-default={isDefaultPeriod}
+          onChange={(event) => onChange({ summaryFrom: event.target.value })}
+          title={periodHint}
+        />
+      </label>
+
+      <label className={styles.field}>
+        <span className={styles.label}>終了</span>
+        <input
+          type="date"
+          className={styles.input}
+          value={period.to}
+          data-default={isDefaultPeriod}
+          onChange={(event) => onChange({ summaryTo: event.target.value })}
+          title={periodHint}
+        />
+      </label>
+
+      <fieldset className={styles.zoomField}>
+        <legend className={styles.zoomLabel}>週</legend>
+        <div className={styles.zoomGroup}>
+          {/* 矢印は飾りなので読み上げから外す。「左向き山括弧」と読まれるため。 */}
+          <button type="button" className={styles.zoomButton} onClick={() => goWeek(-1)}>
+            <span aria-hidden="true">‹ </span>先週
+          </button>
+          <button
+            type="button"
+            className={styles.zoomButton}
+            onClick={() => onChange({ summaryFrom: '', summaryTo: '' })}
+            aria-pressed={isDefaultPeriod}
+          >
+            今週
+          </button>
+          <button type="button" className={styles.zoomButton} onClick={() => goWeek(1)}>
+            来週<span aria-hidden="true"> ›</span>
+          </button>
+        </div>
+      </fieldset>
+    </>
+  )
+}
+
+/** ガントの絞り込み。マイルストーンと期間はどちらか一方だけを持つ。 */
+function GanttControls({ filter, onChange, projects, members, statuses, releases, today, loading }: Props) {
+  // マイルストーンで絞っている間、期間の欄は空になる。
+  const inRelease = filter.releases.length > 0
+  const rangeHint = inRelease ? '日付を選ぶと、マイルストーンでの絞り込みを外して期間で表示します' : undefined
+  return (
+    <>
+      <MultiSelect
+        label="マイルストーン"
+        emptyLabel="指定なし"
+        searchable
+        options={releaseOptions(releases, filter.releases, today, projects)}
+        selected={filter.releases}
+        // URL から読み直したときと同じ並びにそろえる。
+        onChange={(values) => onChange({ releases: parseReleaseTokens(values) })}
+        disabled={loading}
+      />
+
+      <label className={styles.field}>
+        <span className={styles.label}>開始</span>
+        <input
+          type="date"
+          className={styles.input}
+          value={filter.from}
+          onChange={(event) => onChange({ from: event.target.value })}
+          title={rangeHint}
+        />
+      </label>
+
+      <label className={styles.field}>
+        <span className={styles.label}>終了</span>
+        <input
+          type="date"
+          className={styles.input}
+          value={filter.to}
+          onChange={(event) => onChange({ to: event.target.value })}
+          title={rangeHint}
+        />
+      </label>
+
       <MultiSelect
         label="担当者"
         emptyLabel="すべて"
@@ -89,6 +304,22 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         disabled={loading}
       />
 
+      <ChartControls filter={filter} onChange={onChange} statuses={statuses} loading={loading} />
+    </>
+  )
+}
+
+/** ガントにだけ出す絞り込みと表示の設定。 */
+function ChartControls({
+  filter,
+  onChange,
+  statuses,
+  loading
+}: Pick<Props, 'filter' | 'onChange' | 'statuses' | 'loading'>) {
+  // リリースで絞るときは、期間に関係なくリリースの課題を取得するため、「日付未設定を含む」は効かない。
+  const inRelease = filter.releases.length > 0
+  return (
+    <>
       <MultiSelect
         label="ステータス"
         emptyLabel="完了以外すべて"
@@ -101,26 +332,6 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         onChange={(values) => onChange({ statusNames: values })}
         disabled={loading}
       />
-
-      <label className={styles.field}>
-        <span className={styles.label}>開始</span>
-        <input
-          type="date"
-          className={styles.input}
-          value={filter.from}
-          onChange={(event) => onChange({ from: event.target.value })}
-        />
-      </label>
-
-      <label className={styles.field}>
-        <span className={styles.label}>終了</span>
-        <input
-          type="date"
-          className={styles.input}
-          value={filter.to}
-          onChange={(event) => onChange({ to: event.target.value })}
-        />
-      </label>
 
       {/*
        * グルーピングは 3 段で 1 つの設定なので fieldset でまとめる。見出しは
@@ -189,11 +400,15 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
         <span>完了を含む</span>
       </label>
 
-      <label className={styles.checkbox}>
+      <label
+        className={styles.checkbox}
+        title={inRelease ? 'マイルストーンで絞り込んでいる間は、期間に関係なく表示します' : undefined}
+      >
         <input
           type="checkbox"
           checked={filter.includeNoDate}
           onChange={(event) => onChange({ includeNoDate: event.target.checked })}
+          disabled={inRelease}
         />
         <span>日付未設定を含む</span>
       </label>
@@ -208,8 +423,6 @@ export function FilterBar({ filter, onChange, projects, members, statuses, loadi
           placeholder="件名で検索"
         />
       </label>
-
-      {actions ? <div className={styles.actions}>{actions}</div> : null}
-    </div>
+    </>
   )
 }

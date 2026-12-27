@@ -25,12 +25,13 @@ export type GanttIssue = {
   parentIssueId: number | null
   milestoneNames: string[]
   /**
-   * 付いているマイルストーンの期限日のうち、いちばん早いもの（yyyy-MM-dd）。
-   * 期限の設定されたマイルストーンが無ければ null。
+   * 付いているマイルストーンの期限日（yyyy-MM-dd）を、重複を除いて昇順に並べたもの。
    *
-   * 課題自身に開始日も期限日も無いときだけ、この日で表示する。
+   * プロジェクトをまたいで期限日が同じマイルストーンを 1 つの「リリース」として扱うため、
+   * リリースでの絞り込みとグルーピングはこの値で行う。期限の無いマイルストーンは含まない。
+   * 課題自身に開始日も期限日も無いときは、先頭（いちばん早い期限日）で表示する。
    */
-  milestoneDueDate: string | null
+  releaseDates: string[]
   categoryNames: string[]
 }
 
@@ -66,20 +67,49 @@ export type Viewer = {
   space: string
 }
 
-/** ガント行のグルーピング軸。 */
-export type GroupBy = 'assignee' | 'project' | 'milestone' | 'category'
+/**
+ * リリース 1 つぶん。期限日が同じマイルストーンをプロジェクトをまたいで束ねたもの。
+ */
+export type ReleaseSummary = {
+  /** yyyy-MM-dd */
+  dueDate: string
+  /** この日に期限を迎えるマイルストーン。プロジェクト ID → 名前の順に並ぶ。 */
+  milestones: { projectId: number; name: string }[]
+  /**
+   * 期限を過ぎたのに、完了していない課題が残っているか。
+   *
+   * 「次回」はこれが立ったリリースも含めて解決する。終わらないまま期限を過ぎたリリースこそ
+   * 朝会で共有したいのに、期限日だけで決めると次のリリースへ飛んで画面から消えるため。
+   * 期限が今日以降のものと、確かめる数の上限を超えた古いものは false。
+   */
+  unfinished: boolean
+}
+
+/**
+ * ガント行のグルーピング軸。
+ *
+ * `milestone` はマイルストーンの名前で、`release` はマイルストーンの期限日で束ねる。
+ */
+export type GroupBy = 'assignee' | 'project' | 'milestone' | 'category' | 'release'
 
 /** タイムラインのズームレベル。 */
 export type Zoom = 'day' | 'week' | 'month'
+
+/** 画面の表示形式。ガントチャートか、見ているメンバーの進み具合を並べるサマリーか。 */
+export type ViewMode = 'gantt' | 'summary'
 
 /** 表示条件。URL クエリパラメータと 1:1 で対応する。 */
 export type ViewFilter = {
   projectIds: number[]
   assigneeIds: number[]
   statusNames: string[]
-  /** yyyy-MM-dd */
+  /**
+   * yyyy-MM-dd。リリースを選んでいるときは空文字。
+   *
+   * リリースと期間はどちらか一方だけを持つ（`shared/filter.ts` の `applyFilterPatch`）。
+   */
   from: string
-  /** yyyy-MM-dd */
+  /** yyyy-MM-dd。リリースを選んでいるときは空文字。 */
   to: string
   keyword: string
   /**
@@ -92,6 +122,31 @@ export type ViewFilter = {
   zoom: Zoom
   includeClosed: boolean
   includeNoDate: boolean
+  /**
+   * 絞り込むリリース。`next`（今日以降で最も近いリリースと、期限を過ぎても終わっていないリリース）か、リリースの期限日（yyyy-MM-dd）。
+   *
+   * 空なら絞り込まない。`next` は表示するたびに選び直すため、同じ URL のまま
+   * 毎週の朝会で次のリリースを開ける。
+   */
+  releases: string[]
+  view: ViewMode
+  /**
+   * サマリーで見ているメンバー（担当者 ID）。空なら課題のある担当者を全員出す。
+   *
+   * ガントの担当者の絞り込み（`assigneeIds`）とは別に持つ。サマリーから 1 人を選んで
+   * ガントへ移っても、見ているメンバーの組が崩れないようにするため。
+   */
+  members: number[]
+  /**
+   * サマリーで数えるリリース。値の形は `releases` と同じで、空なら `next` として扱う。
+   *
+   * サマリーはリリースと期間を同時に並べるため、ガントの `releases` / `from` / `to` とは別に持つ。
+   */
+  summaryReleases: string[]
+  /** サマリーで数える期間の開始日（yyyy-MM-dd）。空なら今日を含む週（土曜〜金曜）。 */
+  summaryFrom: string
+  /** サマリーで数える期間の終了日（yyyy-MM-dd）。`summaryFrom` と必ずそろって空になる。 */
+  summaryTo: string
 }
 
 /**
@@ -103,7 +158,15 @@ export type ViewFilter = {
 export type IssuesQuery = Pick<
   ViewFilter,
   'projectIds' | 'assigneeIds' | 'statusNames' | 'from' | 'to' | 'keyword' | 'includeClosed' | 'includeNoDate'
->
+> & {
+  /**
+   * 絞り込むリリースの期限日（yyyy-MM-dd）。`next` は解決済み。
+   *
+   * 空でなければ、表示期間に関係なくこれらの日に期限を迎えるマイルストーンの課題を
+   * 完了したものも含めてすべて取得する。
+   */
+  releaseDates: string[]
+}
 
 /** /api/issues のレスポンス。 */
 export type IssuesResponse = {
@@ -154,13 +217,6 @@ export type ApiEnvelope =
  * ここでサーバーから受け取る。
  */
 export type Bootstrap = {
-  /**
-   * Web アプリの URL（/exec）。取得できない場合は空文字。
-   *
-   * 共有用の URL を組み立てるために渡していたが、URL 共有の機能を廃止したため
-   * クライアントでは使っていない。
-   */
-  webAppUrl: string
   /** 初期表示条件のクエリ文字列（`?` は含まない）。 */
   query: string
   /** OAuth のクライアント ID とシークレットが設定済みかどうか。 */

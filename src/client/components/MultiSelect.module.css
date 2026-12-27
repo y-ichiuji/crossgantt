@@ -91,6 +91,17 @@
   background: var(--surface-alt);
 }
 
+/* 補足のある選択肢は 2 行に積む。 */
+.optionText {
+  display: grid;
+  min-width: 0;
+}
+
+.description {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .chip {
   width: 8px;
   height: 8px;

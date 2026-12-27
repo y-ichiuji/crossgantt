@@ -83,7 +83,6 @@ export function installScriptRun(respond: ScriptRunResponder): ScriptRunStub {
 /** `doGet` が埋め込む設定を差し替える。 */
 export function installBootstrap(overrides: Partial<Bootstrap> = {}): Bootstrap {
   const bootstrap: Bootstrap = {
-    webAppUrl: 'https://script.google.com/macros/s/deployment-id/exec',
     query: '',
     configured: true,
     clientId: 'client-id',
