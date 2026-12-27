@@ -86,6 +86,46 @@
   padding: 0 10px;
 }
 
+/* ページの切り替えと操作ボタンの段。絞り込みの枠の上に置く。 */
+.topBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.pages {
+  display: flex;
+  gap: 2px;
+}
+
+.pageTab {
+  height: var(--control-height);
+  padding: 0 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pageTab:hover {
+  color: var(--text);
+}
+
+.pageTab[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+/* 絞り込みとは役割が違うため、右端へ寄せて区切る。 */
+.actions {
+  display: flex;
+  gap: 6px;
+}
+
 .error {
   composes: errorBox from './styles/controls.module.css';
 }

@@ -26,6 +26,14 @@ type HideOnScroll = {
    * `collapsibleHeight` は隠したときにスクロールコンテナが伸びる量。
    */
   handleScroll: (position: ScrollPosition, collapsibleHeight: number) => void
+  /**
+   * 表示へ戻す。表示する内容が入れ替わったときに呼ぶ。
+   *
+   * 戻すきっかけはスクロールだけなので、新しい内容が空だったりスクロールできない
+   * 高さだったりすると、隠れたまま操作できなくなる。次のスクロールは基準を置き直す
+   * だけにして、戻した直後に元の位置との差で隠し直さないようにする。
+   */
+  show: () => void
 }
 
 /**
@@ -40,6 +48,7 @@ export function useHideOnScroll(): HideOnScroll {
   const hiddenRef = useRef(false)
   const anchorRef = useRef(0)
   const rangeRef = useRef<number | null>(null)
+  const resetAnchorRef = useRef(false)
 
   const handleScroll = useCallback(({ scrollTop, scrollRange }: ScrollPosition, collapsibleHeight: number) => {
     const update = (next: boolean) => {
@@ -55,6 +64,11 @@ export function useHideOnScroll(): HideOnScroll {
 
     if (scrollTop <= TOP_ZONE_PX) {
       update(false)
+      return
+    }
+    if (resetAnchorRef.current) {
+      resetAnchorRef.current = false
+      anchorRef.current = scrollTop
       return
     }
     // 出し入れやウィンドウの伸縮でコンテナの高さが変わると、末尾付近では
@@ -81,5 +95,13 @@ export function useHideOnScroll(): HideOnScroll {
     }
   }, [])
 
-  return { hidden, handleScroll }
+  const show = useCallback(() => {
+    if (hiddenRef.current) {
+      resetAnchorRef.current = true
+      hiddenRef.current = false
+      setHidden(false)
+    }
+  }, [])
+
+  return { hidden, handleScroll, show }
 }

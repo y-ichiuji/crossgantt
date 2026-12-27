@@ -5,8 +5,15 @@ import styles from './MultiSelect.module.css'
 export type MultiSelectOption = {
   value: string
   label: string
+  /** 名前の下に小さく出す補足。絞り込みの入力はこちらにも当てる。 */
+  description?: string
   /** 選択肢の左に表示する色チップ。 */
   color?: string
+}
+
+/** 絞り込みの入力（小文字にしたもの）に当たる選択肢か。名前と補足のどちらかに含まれればよい。 */
+function matchesKeyword(option: MultiSelectOption, keyword: string): boolean {
+  return option.label.toLowerCase().includes(keyword) || (option.description?.toLowerCase().includes(keyword) ?? false)
 }
 
 type Props = {
@@ -115,7 +122,7 @@ export function MultiSelect({ label, options, selected, onChange, emptyLabel, di
 
   const visibleOptions = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    const matched = keyword ? options.filter((option) => option.label.toLowerCase().includes(keyword)) : options
+    const matched = keyword ? options.filter((option) => matchesKeyword(option, keyword)) : options
     return selectedFirst(matched, order.basis)
   }, [options, query, order.basis])
 
@@ -272,7 +279,14 @@ function Option({ option, checked, onToggle }: { option: MultiSelectOption; chec
         {option.color ? (
           <span className={styles.chip} style={{ backgroundColor: option.color }} aria-hidden="true" />
         ) : null}
-        <span>{option.label}</span>
+        {option.description ? (
+          <span className={styles.optionText}>
+            <span>{option.label}</span>
+            <span className={styles.description}>{option.description}</span>
+          </span>
+        ) : (
+          <span>{option.label}</span>
+        )}
       </label>
     </li>
   )

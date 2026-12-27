@@ -42,6 +42,7 @@ function baseQuery(overrides: Partial<IssuesQuery> = {}): IssuesQuery {
     keyword: '',
     includeClosed: false,
     includeNoDate: false,
+    releaseDates: [],
     ...overrides
   }
 }

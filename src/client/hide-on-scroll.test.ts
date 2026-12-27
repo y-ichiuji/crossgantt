@@ -61,6 +61,27 @@ describe('useHideOnScroll', () => {
     expect(view.result.current.hidden).toBe(false)
   })
 
+  it('内容が入れ替わったら、スクロールが無くても表示へ戻す', () => {
+    const { view, scrollTo } = setup()
+    scrollTo(300)
+    expect(view.result.current.hidden).toBe(true)
+    act(() => view.result.current.show())
+    expect(view.result.current.hidden).toBe(false)
+  })
+
+  it('表示へ戻した直後のスクロールは、元の位置との差で隠し直さない', () => {
+    const { view, scrollTo } = setup()
+    scrollTo(300)
+    act(() => view.result.current.show())
+    // 戻す前の基準（300）から測ると隠す量だが、置き直した基準から測る。
+    scrollTo(500)
+    expect(view.result.current.hidden).toBe(false)
+    scrollTo(510)
+    expect(view.result.current.hidden).toBe(false)
+    scrollTo(540)
+    expect(view.result.current.hidden).toBe(true)
+  })
+
   it('縦の位置が変わらなければ切り替えない', () => {
     const { view, scrollTo } = setup()
     scrollTo(300)
