@@ -42,7 +42,9 @@ jobs:
       - name: 整形の確認
         run: pnpm run format:check
 
-      - name: lint（type-aware）
+      # type-aware ルールと型チェックを tsrs の 1 回の解析でまとめて行う
+      # （.oxlintrc.json の options で有効にしている）。
+      - name: lint と型チェック
         run: pnpm run lint
 
       - name: CSS の lint
@@ -56,10 +58,6 @@ jobs:
 
       - name: スペルチェック
         run: pnpm run spellcheck
-
-      # type-aware lint は型エラーを検出しないため、型検査は別に走らせる。
-      - name: 型チェック
-        run: pnpm run typecheck
 
       - name: テスト
         run: pnpm test

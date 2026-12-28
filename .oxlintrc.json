@@ -1,5 +1,12 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // 型情報を使うルールと型チェックを、tsrs による 1 回の解析でまとめて行う。
+  // CLI のフラグではなくここに置くのは、pnpm lint・Claude Code のフック・
+  // エディタ拡張のどこから呼ばれても同じ検査になるようにするため。
+  "options": {
+    "typeAware": true,
+    "typeCheck": true
+  },
   "plugins": [
     "eslint",
     "typescript",

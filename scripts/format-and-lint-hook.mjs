@@ -71,9 +71,12 @@ const GITHUB_WORKFLOW_DIR = '.github/workflows'
 /** @type {Linter[]} */
 const LINTERS = [
   {
+    // type-aware ルールと型チェックは .oxlintrc.json の options で有効にしてある。
+    // 型エラーは渡したファイルのぶんだけ報告されるため、編集で壊れた別ファイルは
+    // pnpm lint（全ファイルが対象）で検出する。
     appliesTo: (file) => hasExtension(file, ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']),
     command: 'oxlint',
-    args: (file) => ['--type-aware', file]
+    args: (file) => [file]
   },
   {
     appliesTo: (file) => hasExtension(file, ['.css']),

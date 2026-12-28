@@ -53,7 +53,7 @@
     {
       "description": "oxc ツールチェーンはまとめて上げる",
       "groupName": "oxc",
-      "matchPackageNames": ["oxlint", "oxfmt", "oxlint-tsgolint"]
+      "matchPackageNames": ["oxlint", "oxfmt", "tsrs"]
     },
     {
       "description": "Vitest 関連はまとめて上げる",

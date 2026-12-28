@@ -54,7 +54,7 @@
     "srelease",
     "stylelint",
     "tsgo",
-    "tsgolint",
+    "tsrs",
     "unhover",
     "unstyled",
     "unthrown",
