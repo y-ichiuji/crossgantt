@@ -22,13 +22,14 @@
     "enabled": true,
     "labels": ["security"],
     "schedule": ["at any time"],
-    "prPriority": 10,
     "prCreation": "immediate",
     "minimumReleaseAge": null,
     "automerge": false
   },
   "osvVulnerabilityAlerts": true,
-  "dependencyDashboardOSVVulnerabilitySummary": "unresolved",
+  "dependencyDashboard": {
+    "osvVulnerabilitySummary": "unresolved"
+  },
   "minimumReleaseAge": "7 days",
   "packageRules": [
     {
@@ -39,6 +40,11 @@
     {
       "matchUpdateTypes": ["major"],
       "addLabels": ["major"]
+    },
+    {
+      "description": "engines は対応する Node の範囲を表すため固定しない。pin のままだと「>=22」が最新版の完全一致へ書き換えられる",
+      "matchDepTypes": ["engines"],
+      "rangeStrategy": "widen"
     },
     {
       "description": "React 関連はまとめて上げる（型定義と本体のずれを避けるため）",
