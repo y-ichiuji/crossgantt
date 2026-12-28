@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -701,15 +701,29 @@ describe('サマリー', () => {
     })
   })
 
-  it('マイルストーンの欄を押すと、その担当者とマイルストーンで絞ったガントへ移る', async () => {
+  it('マイルストーンの欄を押すと、課題を取り直さずにその場で内訳を開く', async () => {
     installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
     install(summaryResponder())
     const user = userEvent.setup()
 
     render(<App />)
-    await user.click(
-      await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの課題をガントで見る（/u })
-    )
+    const cell = await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u })
+    const fetched = callsTo('issues').length
+    await user.click(cell)
+
+    expect(screen.getByRole('dialog', { name: '山田太郎 ・ 次のマイルストーン' })).toBeDefined()
+    expect(callsTo('issues')).toHaveLength(fetched)
+    expect(screen.getByRole('button', { name: 'サマリー' }).getAttribute('aria-current')).toBe('page')
+  })
+
+  it('マイルストーンの内訳の「ガントで開く」で、その担当者とマイルストーンで絞ったガントへ移る', async () => {
+    installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
 
     await waitFor(() => {
       expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10', releases: '2026-09-16' })
@@ -723,7 +737,44 @@ describe('サマリー', () => {
     })
   })
 
-  it('期間の欄を押すと、その担当者と期間で絞ったガントへ移る', async () => {
+  it('カードの内訳の「ガントで開く」は、見ているメンバー全員とそのマイルストーンで絞る', async () => {
+    installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(
+      await screen.findByRole('button', {
+        name: '見ているメンバー全員の次のマイルストーン（2026/9/16（水））の内訳を見る'
+      })
+    )
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
+
+    await waitFor(() => {
+      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10,20', releases: '2026-09-16' })
+    })
+  })
+
+  it('見ているメンバーが空のとき、合計の行の内訳の「ガントで開く」は担当者で絞らずに数えたマイルストーンで絞る', async () => {
+    installBootstrap({ query: 'projects=100&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /^全員の次のマイルストーンの内訳を見る（/u }))
+    const fetched = callsTo('issues').length
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
+
+    await waitFor(() => {
+      expect(callsTo('issues').length).toBeGreaterThan(fetched)
+    })
+    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
+    const params = callsTo('issues').at(-1)?.params
+    expect(params?.releases).toBe('2026-09-16')
+    expect(params?.assigneeIds).toBeUndefined()
+  })
+
+  it('期間の内訳の「ガントで開く」で、その担当者と期間で絞ったガントへ移る', async () => {
     installBootstrap({
       query: 'projects=100&release=next&statuses=処理中&keyword=API&view=summary'
     })
@@ -731,7 +782,8 @@ describe('サマリー', () => {
     const user = userEvent.setup()
 
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: /^山田太郎 の今週の課題をガントで見る（/u }))
+    await user.click(await screen.findByRole('button', { name: /^山田太郎 の今週の内訳を見る（/u }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
 
     // 欄の件数と同じ一覧になるよう、完了した課題も含め、ステータスとキーワードを外して取る。
     await waitFor(() => {

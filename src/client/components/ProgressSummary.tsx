@@ -1,10 +1,9 @@
-import { useMemo } from 'react'
+import { useId, useMemo, useState } from 'react'
 
-import { issuesInPeriod, issuesToCount, summarizeProgress } from '../../shared/gantt'
-import type { ProgressStats } from '../../shared/gantt'
+import { groupByAssignee, issuesInPeriod, issuesToCount, summarizeProgress, UNASSIGNED_LABEL } from '../../shared/gantt'
+import type { ProgressStats, ReleaseMark } from '../../shared/gantt'
 import {
   formatDaysLeft,
-  formatHours,
   formatMonthDay,
   formatReleaseDate,
   RELEASE_MISSING_HINT,
@@ -14,14 +13,35 @@ import {
 } from '../../shared/release'
 import { describePeriod } from '../../shared/summary-period'
 import type { Period } from '../../shared/summary-period'
-import type { GanttIssue, MemberSummary } from '../../shared/types'
+import type { GanttIssue, Holiday, MemberSummary, Zoom } from '../../shared/types'
 import type { ScrollPosition } from '../hide-on-scroll'
+import { percentOf, progressLabel } from '../progress-format'
 import { AssigneeAvatar } from './AssigneeAvatar'
+import { ProgressBadges, ProgressCount } from './ProgressBadges'
+import { SummaryDialog } from './SummaryDialog'
 
 import styles from './ProgressSummary.module.css'
 
-/** 表から移るガントの絞り込み。マイルストーンの欄・期間の欄・名前のどれを押したか。 */
-export type GanttTarget = { assigneeId: number; scope: 'release' | 'period' | 'assignee' }
+/**
+ * サマリーから移るガントの絞り込み。マイルストーンの範囲・期間の範囲・名前のどれから移るか。
+ *
+ * 担当者が null なら見ているメンバー全員で絞る。`releaseDate` があれば、マイルストーンを
+ * その期限日だけに絞る（カード 1 枚から移るとき）。
+ */
+export type GanttTarget = {
+  assigneeId: number | null
+  scope: 'release' | 'period' | 'assignee'
+  releaseDate?: string
+}
+
+/**
+ * 内訳を開いている範囲。担当者が null なら表に出ている全員。
+ * `releaseDate` があれば、そのマイルストーンのカードから開いたもの。
+ *
+ * 名前は持たず、見出しを描くたびに表の行から引く。メンバーの一覧が届く前は名前を ID で
+ * 代えているため、開いたときの名前を持つと、届いたあとも見出しだけ古い名前のまま残る。
+ */
+type Breakdown = { assigneeId: number | null; scope: 'release' | 'period'; releaseDate?: string }
 
 type Props = {
   /** マイルストーンの課題。完了したものも含む。 */
@@ -44,11 +64,18 @@ type Props = {
    * 空なら、課題のある担当者を全員出す（チーム全体の数字になる）。
    */
   members: readonly MemberSummary[]
-  /** 表の欄か名前を押したとき。その担当者で絞ったガントへ移る。 */
+  /** 名前か、内訳の「ガントで開く」を押したとき。その条件で絞ったガントへ移る。 */
   onShowGantt: (target: GanttTarget) => void
   onScrollPosition?: (position: ScrollPosition) => void
   /** マイルストーンの一覧を取得できなかったか。「次回」が何にも当たらない原因の出し分けに使う。 */
   releasesFailed?: boolean
+  /** 以下は内訳のガントを描くためのもの。 */
+  projectNames: Record<number, string>
+  releaseMarks: readonly ReleaseMark[]
+  /** ガントのページで選んでいる目盛りの細かさ。 */
+  zoom: Zoom
+  /** 描く範囲の祝日を取る。無ければ祝日の背景を出さない。 */
+  loadHolidays?: (from: string, to: string, signal: AbortSignal) => Promise<Holiday[]>
 }
 
 /** 担当者 1 人ぶんの行。 */
@@ -57,21 +84,6 @@ type MemberRow = {
   name: string
   release: ProgressStats
   period: ProgressStats
-}
-
-const UNASSIGNED = '未割り当て'
-
-function groupByAssignee(issues: readonly GanttIssue[]): Map<number | null, GanttIssue[]> {
-  const groups = new Map<number | null, GanttIssue[]>()
-  for (const issue of issues) {
-    const list = groups.get(issue.assigneeId)
-    if (list) {
-      list.push(issue)
-    } else {
-      groups.set(issue.assigneeId, [issue])
-    }
-  }
-  return groups
 }
 
 /** 残りの多い順に並べる。マイルストーン、期間、名前の順に比べる。未割り当ては末尾。 */
@@ -107,7 +119,7 @@ function buildRows(
     }
   } else {
     for (const issue of [...releaseCounted, ...periodCounted]) {
-      names.set(issue.assigneeId, issue.assigneeName ?? UNASSIGNED)
+      names.set(issue.assigneeId, issue.assigneeName ?? UNASSIGNED_LABEL)
     }
   }
   return [...names.entries()]
@@ -118,10 +130,6 @@ function buildRows(
       period: summarizeProgress(periodGroups.get(assigneeId) ?? [], today)
     }))
     .toSorted(compareRows)
-}
-
-function percentOf(progress: ProgressStats): number {
-  return progress.total > 0 ? Math.round((progress.closed / progress.total) * 100) : 0
 }
 
 /** 期間の右上に出す、今日との位置関係。 */
@@ -142,45 +150,63 @@ type CardProps = {
   past: boolean
   progress: ProgressStats
   note: string | undefined
+  /** 押したときの説明。 */
+  label: string
+  /** 押すと内訳を開く。 */
+  onOpen: () => void
+  /**
+   * 取得中か。押しても開かない。
+   *
+   * 取得中の覆いはマウスしか止めず、キーボードでは古い一覧の欄やカードを押せる。そこで開くと、
+   * 結果が届いた時点で中身が黙って入れ替わり、空の内訳にもなりうる。ボタンのまま残すのは、
+   * span に差し替えるとフォーカスしていた人のフォーカスが body へ落ちるため（欄も同じ）。
+   */
+  busy: boolean
 }
 
-/** マイルストーン 1 つか、期間 1 つぶんの進み具合。 */
-function SummaryCard({ title, days, past, progress, note }: CardProps) {
-  return (
-    <article className={styles.card} aria-label={title}>
+/** マイルストーン 1 つか、期間 1 つぶんの進み具合。押すと内訳を開く。 */
+function SummaryCard({ title, days, past, progress, note, label, onOpen, busy }: CardProps) {
+  const contentId = useId()
+  const content = (
+    <>
       <span className={styles.cardTop}>
         <span className={styles.cardDate}>{title}</span>
         <span className={styles.cardDays} data-past={past}>
           {days}
         </span>
       </span>
-      <span className={styles.cardCount}>
-        <strong>{progress.remaining}</strong>
-        <span>件 残り</span>
-        <span className={styles.cardTotal}>
-          完了 {progress.closed} / 全 {progress.total}
-        </span>
-      </span>
+      <ProgressCount progress={progress} />
       {/* 数字は隣の「完了 / 全」で読めるため、棒は飾りとして読み上げから外す。 */}
       <span className={styles.progressBar} aria-hidden="true">
         <span className={styles.progressFill} style={{ width: `${percentOf(progress)}%` }} />
       </span>
-      <span className={styles.cardBadges}>
-        {progress.overdue > 0 ? <span className={styles.overdueBadge}>遅延 {progress.overdue}</span> : null}
-        {progress.awaitingReview > 0 ? (
-          <span className={styles.reviewBadge}>レビュー待ち {progress.awaitingReview}</span>
-        ) : null}
-        {/* 完了していない課題だけの合計。全体の見積もりと読まれないよう「残り」と付ける。 */}
-        <span className={styles.plainBadge}>残り予定 {hoursLabel(progress)}</span>
-      </span>
+      <ProgressBadges progress={progress} />
       {note ? <span className={styles.cardMilestones}>{note}</span> : null}
+    </>
+  )
+  return (
+    <article className={styles.card} aria-label={title}>
+      {progress.total === 0 ? (
+        <span className={styles.cardBody}>{content}</span>
+      ) : (
+        // 名前を差し替えると中身が読まれなくなる。欄と違い、カードには件数のほかに残り日数・遅延・
+        // レビュー待ちなどがあるため、名前は操作だけにして、中身は説明として読ませる。
+        <button
+          type="button"
+          className={styles.cardButton}
+          onClick={busy ? undefined : onOpen}
+          aria-disabled={busy || undefined}
+          title={label}
+          aria-label={label}
+          aria-describedby={contentId}
+        >
+          <span id={contentId} className={styles.cardBody}>
+            {content}
+          </span>
+        </button>
+      )}
     </article>
   )
-}
-
-function hoursLabel(progress: ProgressStats): string {
-  const missing = progress.missingEstimates > 0 ? `（未入力 ${progress.missingEstimates}）` : ''
-  return `${formatHours(progress.estimatedHours)}${missing}`
 }
 
 /** 期限日に当たるマイルストーンが無いときの案内。一覧が届く前は「次回」が決まっていないだけなので出さない。 */
@@ -202,10 +228,12 @@ type CellProps = {
   label: string
   /** 押したとき。無ければ押せない（未割り当ての行）。 */
   onClick: (() => void) | undefined
+  /** 取得中か。押しても開かない。 */
+  busy: boolean
 }
 
-/** 完了 / 全体と進捗の棒。押すと、その範囲で絞ったガントへ移る。 */
-function ProgressCell({ progress, label, onClick }: CellProps) {
+/** 完了 / 全体と進捗の棒。押すと、その範囲の内訳を開く。 */
+function ProgressCell({ progress, label, onClick, busy }: CellProps) {
   const content = (
     <>
       <span className={styles.cellBar} aria-hidden="true">
@@ -214,7 +242,7 @@ function ProgressCell({ progress, label, onClick }: CellProps) {
       {progress.closed} / {progress.total}
     </>
   )
-  // 0 件の欄からガントへ移っても見るものが無いため、押せる形にしない。
+  // 0 件の欄は内訳に見るものが無いため、押せる形にしない（カードも同じ）。
   if (progress.total === 0 || !onClick) {
     return (
       <td className={styles.sep} data-zero={progress.total === 0}>
@@ -227,10 +255,10 @@ function ProgressCell({ progress, label, onClick }: CellProps) {
       <button
         type="button"
         className={styles.cellButton}
-        onClick={onClick}
+        onClick={busy ? undefined : onClick}
+        aria-disabled={busy || undefined}
         title={label}
-        // 名前を差し替えると中身の件数が読まれなくなるため、件数も名前に含める。
-        aria-label={`${label}（完了 ${progress.closed} / 全 ${progress.total}）`}
+        aria-label={progressLabel(label, progress)}
       >
         {content}
       </button>
@@ -255,10 +283,24 @@ type TableProps = {
   releaseLabel: string
   periodLabel: string
   totals: { release: ProgressStats; period: ProgressStats }
+  /** 合計の行の呼び名。内訳の見出しに使う。 */
+  everyoneLabel: string
   onShowGantt: Props['onShowGantt']
+  onOpen: (breakdown: Breakdown) => void
+  /** 取得中か。欄を押しても開かない。 */
+  busy: boolean
 }
 
-function MemberTable({ rows, releaseLabel, periodLabel, totals, onShowGantt }: TableProps) {
+function MemberTable({
+  rows,
+  releaseLabel,
+  periodLabel,
+  totals,
+  everyoneLabel,
+  onShowGantt,
+  onOpen,
+  busy
+}: TableProps) {
   return (
     <div className={styles.tableScroll}>
       <table className={styles.table}>
@@ -315,16 +357,18 @@ function MemberTable({ rows, releaseLabel, periodLabel, totals, onShowGantt }: T
               </th>
               <ProgressCell
                 progress={release}
-                label={`${name} の${releaseLabel}の課題をガントで見る`}
-                onClick={assigneeId === null ? undefined : () => onShowGantt({ assigneeId, scope: 'release' })}
+                label={`${name} の${releaseLabel}の内訳を見る`}
+                onClick={assigneeId === null ? undefined : () => onOpen({ assigneeId, scope: 'release' })}
+                busy={busy}
               />
               <CountCell value={release.remaining} />
               <CountCell value={release.overdue} tone="overdue" />
               <CountCell value={release.awaitingReview} tone="review" />
               <ProgressCell
                 progress={period}
-                label={`${name} の${periodLabel}の課題をガントで見る`}
-                onClick={assigneeId === null ? undefined : () => onShowGantt({ assigneeId, scope: 'period' })}
+                label={`${name} の${periodLabel}の内訳を見る`}
+                onClick={assigneeId === null ? undefined : () => onOpen({ assigneeId, scope: 'period' })}
+                busy={busy}
               />
               <CountCell value={period.remaining} />
               <CountCell value={period.overdue} tone="overdue" />
@@ -334,15 +378,21 @@ function MemberTable({ rows, releaseLabel, periodLabel, totals, onShowGantt }: T
         <tfoot>
           <tr>
             <th scope="row">合計</th>
-            <td className={styles.sep}>
-              {totals.release.closed} / {totals.release.total}
-            </td>
+            <ProgressCell
+              progress={totals.release}
+              label={`${everyoneLabel}の${releaseLabel}の内訳を見る`}
+              onClick={() => onOpen({ assigneeId: null, scope: 'release' })}
+              busy={busy}
+            />
             <td>{totals.release.remaining}</td>
             <td>{totals.release.overdue}</td>
             <td>{totals.release.awaitingReview}</td>
-            <td className={styles.sep}>
-              {totals.period.closed} / {totals.period.total}
-            </td>
+            <ProgressCell
+              progress={totals.period}
+              label={`${everyoneLabel}の${periodLabel}の内訳を見る`}
+              onClick={() => onOpen({ assigneeId: null, scope: 'period' })}
+              busy={busy}
+            />
             <td>{totals.period.remaining}</td>
             <td>{totals.period.overdue}</td>
           </tr>
@@ -372,8 +422,13 @@ export function ProgressSummary({
   members,
   onShowGantt,
   onScrollPosition,
-  releasesFailed = false
+  releasesFailed = false,
+  projectNames,
+  releaseMarks,
+  zoom,
+  loadHolidays
 }: Props) {
+  const [breakdown, setBreakdown] = useState<Breakdown | null>(null)
   const releaseScopes = useMemo(() => {
     const scopes = releaseDates.map((date) => ({ date, counted: issuesToCount(milestoneIssues, date) }))
     if (!nextRelease) {
@@ -401,6 +456,41 @@ export function ProgressSummary({
 
   const releaseLabel = nextRelease ? '次のマイルストーン' : 'マイルストーン'
   const { label: periodLabel, title: periodTitle } = describePeriod(period, today)
+  const everyoneLabel = members.length > 0 ? '見ているメンバー全員' : '全員'
+
+  // 内訳は、表やカードで数えたのと同じ一覧から引く。取り直さないので、開くとすぐに出る。
+  const dialog = useMemo(() => {
+    if (!breakdown) {
+      return null
+    }
+    const { assigneeId, scope, releaseDate } = breakdown
+    const scopes =
+      releaseDate === undefined
+        ? releaseScopes
+        : releaseScopes.filter((releaseScope) => releaseScope.date === releaseDate)
+    const counted = scope === 'period' ? periodCounted : scopes.flatMap((releaseScope) => releaseScope.counted)
+    return {
+      issues: assigneeId === null ? counted : counted.filter((issue) => issue.assigneeId === assigneeId),
+      scope:
+        scope === 'period'
+          ? { kind: 'period' as const, ...period }
+          : { kind: 'release' as const, releaseDates: scopes.map((releaseScope) => releaseScope.date) }
+    }
+  }, [breakdown, releaseScopes, periodCounted, period])
+
+  // メンバーを指定していれば、課題の有無に関係なく全員の行がある（buildRows）。行が見つからないのは、
+  // メンバーを指定せずに開いたあと、取り直しでその人の課題が無くなったとき。このときは中身も空になる。
+  const breakdownName = (assigneeId: number | null) =>
+    assigneeId === null
+      ? everyoneLabel
+      : (rows.find((row) => row.assigneeId === assigneeId)?.name ?? `ID ${assigneeId}`)
+
+  const scopeTitle = (scope: Breakdown['scope'], releaseDate: string | undefined) => {
+    if (scope === 'period') {
+      return `${periodLabel}（${periodTitle}）`
+    }
+    return releaseDate === undefined ? releaseLabel : `${releaseLabel}（${formatReleaseDate(releaseDate)}）`
+  }
 
   return (
     <div
@@ -429,6 +519,9 @@ export function ProgressSummary({
                 past={date < today && progress.remaining > 0}
                 progress={progress}
                 note={releaseMilestones[date]}
+                label={`${everyoneLabel}の${scopeTitle('release', date)}の内訳を見る`}
+                onOpen={() => setBreakdown({ assigneeId: null, scope: 'release', releaseDate: date })}
+                busy={loading}
               />
             )
           })}
@@ -441,6 +534,9 @@ export function ProgressSummary({
             past={false}
             progress={totals.period}
             note="期間に 1 日でもかかる課題（マイルストーンの有無は問いません）"
+            label={`${everyoneLabel}の${periodLabel}の内訳を見る`}
+            onOpen={() => setBreakdown({ assigneeId: null, scope: 'period' })}
+            busy={loading}
           />
         </section>
       </div>
@@ -450,7 +546,7 @@ export function ProgressSummary({
           <h2 id="member-progress-heading" className={styles.panelTitle}>
             メンバーごとの進捗
           </h2>
-          <span className={styles.panelHint}>欄や名前を押すと、その人で絞ったガントへ移ります</span>
+          <span className={styles.panelHint}>カードや欄を押すと内訳を、名前を押すとその人で絞ったガントを開きます</span>
         </div>
         {rows.length === 0 ? (
           // 0 件のカードと空の表だけでは「進み具合 0」と読めてしまうため、理由を出す。
@@ -466,10 +562,34 @@ export function ProgressSummary({
             releaseLabel={releaseLabel}
             periodLabel={periodLabel}
             totals={totals}
+            everyoneLabel={everyoneLabel}
             onShowGantt={onShowGantt}
+            onOpen={setBreakdown}
+            busy={loading}
           />
         )}
       </section>
+
+      {breakdown && dialog ? (
+        <SummaryDialog
+          title={`${breakdownName(breakdown.assigneeId)} ・ ${scopeTitle(breakdown.scope, breakdown.releaseDate)}`}
+          issues={dialog.issues}
+          scope={dialog.scope}
+          everyone={breakdown.assigneeId === null}
+          today={today}
+          projectNames={projectNames}
+          releaseMilestones={releaseMilestones}
+          releaseMarks={releaseMarks}
+          zoom={zoom}
+          loadHolidays={loadHolidays}
+          onShowGantt={() => {
+            const { assigneeId, scope, releaseDate } = breakdown
+            setBreakdown(null)
+            onShowGantt({ assigneeId, scope, releaseDate })
+          }}
+          onClose={() => setBreakdown(null)}
+        />
+      ) : null}
     </div>
   )
 }

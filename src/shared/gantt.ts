@@ -169,6 +169,23 @@ export function summarizeProgress(issues: readonly GanttIssue[], today: string):
   return stats
 }
 
+/** 担当者の無い課題の呼び名。 */
+export const UNASSIGNED_LABEL = '未割り当て'
+
+/** 担当者ごとに分ける。担当者の無い課題は null にまとめる。 */
+export function groupByAssignee(issues: readonly GanttIssue[]): Map<number | null, GanttIssue[]> {
+  const groups = new Map<number | null, GanttIssue[]>()
+  for (const issue of issues) {
+    const list = groups.get(issue.assigneeId)
+    if (list) {
+      list.push(issue)
+    } else {
+      groups.set(issue.assigneeId, [issue])
+    }
+  }
+  return groups
+}
+
 /**
  * 親課題 ID から、その子課題が属するリリースの期限日を引く表。
  *
@@ -329,7 +346,7 @@ const UNSET_KEY = '__unset__'
  * プロジェクトは必ず 1 つ決まるため、この表には無い。
  */
 const UNSET_LABELS: Record<'assignee' | 'milestone' | 'category' | 'release', string> = {
-  assignee: '未割り当て',
+  assignee: UNASSIGNED_LABEL,
   milestone: 'マイルストーンなし',
   category: 'カテゴリなし',
   release: 'マイルストーン期限日なし'
