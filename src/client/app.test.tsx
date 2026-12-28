@@ -379,52 +379,130 @@ describe('エラーの扱い', () => {
 })
 
 describe('読み込み中の表示', () => {
-  it('取得が終わるまでチャートの上にインジケーターを出す', async () => {
-    // 条件を変えた直後に何も起きていないように見えるのが元の不満なので、
-    // 「取得中はチャートの上に出続ける」ことを確かめる。
-    const pending: ((envelope: ApiEnvelope) => void)[] = []
+  /** 課題の 1 件だけを返す応答。 */
+  function issuesEnvelope(issueKey: string): ApiEnvelope {
+    return ok({
+      issues: [makeIssue({ id: Number(issueKey.split('-')[1]), issueKey })],
+      truncated: false,
+      requestCount: 1,
+      fetchedAt: new Date().toISOString()
+    })
+  }
+
+  /** `hold` に当たる課題の取得だけを保留し、テストから好きなときに返せるようにする。 */
+  function installHolding(hold: (call: ScriptRunCall) => boolean) {
+    const pending: ((envelope: ApiEnvelope | Error) => void)[] = []
     installBootstrap({ query: SELECTED_QUERY })
     install((call) => {
-      if (call.name !== 'issues' || call.params.refresh !== '1') {
+      if (call.name !== 'issues' || !hold(call)) {
         return defaultResponder(true)(call)
       }
-      return new Promise<ApiEnvelope>((resolve) => {
+      return new Promise<ApiEnvelope | Error>((resolve) => {
         pending.push(resolve)
       })
     })
+    return pending
+  }
 
+  it('取得中もチャートを出したまま操作でき、上端の帯と文言で取得中であることを示す', async () => {
+    // 条件を変えた直後に何も起きていないように見えないこと、かつ取得のたびに
+    // 画面全体が覆われて操作できなくならないことを確かめる。
+    const pending = installHolding((call) => call.params.refresh === '1')
+    const user = userEvent.setup()
+    render(<App />)
+    await screen.findByTestId('gantt-scroller')
+
+    await user.click(screen.getByRole('button', { name: '再読込' }))
+    expect(await screen.findByText('更新中…')).toBeDefined()
+    expect(screen.getByTestId('fetch-progress')).toBeDefined()
+    // 前に取れた課題はそのまま見えていて、絞り込みも操作できる。
+    expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
+    expect((screen.getByRole('button', { name: '担当者 すべて' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /^ステータス /u }) as HTMLButtonElement).disabled).toBe(false)
+
+    pending[0](issuesEnvelope('PJA-5'))
+    expect(await screen.findAllByText('PJA-5')).not.toHaveLength(0)
+    expect(screen.queryByText('更新中…')).toBeNull()
+    expect(screen.queryByTestId('fetch-progress')).toBeNull()
+  })
+
+  it('条件を変えても、新しい結果が届くまで前の結果を出し続け、届いたら差し替える', async () => {
+    const pending = installHolding((call) => call.params.closed === '1')
+    const user = userEvent.setup()
+    render(<App />)
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+
+    await user.click(screen.getByRole('checkbox', { name: '完了を含む' }))
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+    // 空の画面や「表示できる課題がありません」を挟まない。
+    expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
+
+    pending[0](issuesEnvelope('PJA-5'))
+    expect(await screen.findAllByText('PJA-5')).not.toHaveLength(0)
+    expect(screen.queryByText('PJA-1')).toBeNull()
+  })
+
+  it('一度取得した条件へ戻ると、取り直さずにすぐ描く', async () => {
+    installBootstrap({ query: SELECTED_QUERY })
+    install(defaultResponder(true))
     const user = userEvent.setup()
     render(<App />)
     await waitFor(() => {
-      expect(document.querySelector('[data-testid="gantt-scroller"]')).not.toBeNull()
+      expect(callsTo('issues')).toHaveLength(1)
     })
+
+    const closed = screen.getByRole('checkbox', { name: '完了を含む' })
+    await user.click(closed)
+    await waitFor(() => {
+      expect(callsTo('issues')).toHaveLength(2)
+    })
+    await user.click(closed)
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    expect(callsTo('issues')).toHaveLength(2)
+    expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
+  })
+
+  it('取り直しに失敗しても、前に取れた結果を残したままエラーを出す', async () => {
+    const pending = installHolding((call) => call.params.refresh === '1')
+    const user = userEvent.setup()
+    render(<App />)
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
 
     await user.click(screen.getByRole('button', { name: '再読込' }))
-    expect(await screen.findByText('読み込み中…')).toBeDefined()
-    // 覆いの裏でスクロールバーだけが動かせそうに見えないよう、止めておく。
-    expect(document.querySelector('[data-testid="gantt-scroller"]')?.getAttribute('data-loading')).toBe('true')
-
-    pending[0](ok({ issues: [makeIssue()], truncated: false, requestCount: 1, fetchedAt: new Date().toISOString() }))
     await waitFor(() => {
-      expect(screen.queryByText('読み込み中…')).toBeNull()
+      expect(pending).toHaveLength(1)
     })
-    expect(document.querySelector('[data-testid="gantt-scroller"]')?.getAttribute('data-loading')).toBe('false')
+    pending[0](failure(429, 'Backlog のレート制限に達しました'))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('レート制限')
+    expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
+  })
+
+  it('初めての条件を取っている間は、課題が無いという案内を出さない', async () => {
+    const pending = installHolding(() => true)
+    render(<App />)
+
+    expect(await screen.findByText('課題を読み込んでいます…')).toBeDefined()
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
+
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+    pending[0](issuesEnvelope('PJA-5'))
+    expect(await screen.findAllByText('PJA-5')).not.toHaveLength(0)
+    expect(screen.queryByText('課題を読み込んでいます…')).toBeNull()
   })
 
   it('取得中にスクロールして絞り込みを畳んでも、結果が届けば表示へ戻す', async () => {
     // 届いた結果が空だとスクロールするものが無くなり、戻すきっかけが来ないまま
     // 絞り込みも再読込も押せなくなる。
-    const pending: ((envelope: ApiEnvelope) => void)[] = []
-    installBootstrap({ query: SELECTED_QUERY })
-    install((call) => {
-      if (call.name !== 'issues' || call.params.refresh !== '1') {
-        return defaultResponder(true)(call)
-      }
-      return new Promise<ApiEnvelope>((resolve) => {
-        pending.push(resolve)
-      })
-    })
-
+    const pending = installHolding((call) => call.params.refresh === '1')
     const user = userEvent.setup()
     render(<App />)
     const scroller = await screen.findByTestId('gantt-scroller')
@@ -433,14 +511,14 @@ describe('読み込み中の表示', () => {
     const area = screen.getByRole('button', { name: '再読込' }).closest('[data-hidden]')
 
     await user.click(screen.getByRole('button', { name: '再読込' }))
-    await screen.findByText('読み込み中…')
+    await screen.findByText('更新中…')
     scroller.scrollTop = 200
     fireEvent.scroll(scroller)
     expect(area?.getAttribute('data-hidden')).toBe('true')
 
     pending[0](ok({ issues: [], truncated: false, requestCount: 1, fetchedAt: new Date().toISOString() }))
     await waitFor(() => {
-      expect(screen.queryByText('読み込み中…')).toBeNull()
+      expect(screen.queryByText('更新中…')).toBeNull()
     })
     expect(area?.getAttribute('data-hidden')).toBe('false')
   })
@@ -730,11 +808,12 @@ describe('サマリー', () => {
     })
     expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
 
-    // サマリーへ戻っても、見ているメンバーの組は崩れない。
+    // サマリーへ戻っても、見ているメンバーの組は崩れない。さっき取った一覧がそのまま使える。
+    const fetched = callsTo('issues').length
     await user.click(screen.getByRole('button', { name: 'サマリー' }))
-    await waitFor(() => {
-      expect(callsTo('issues').at(-1)?.params.assigneeIds).toBe('10,20')
-    })
+    expect(await screen.findByRole('button', { name: '見ているメンバー 2件選択' })).toBeDefined()
+    expect(screen.getByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u })).toBeDefined()
+    expect(callsTo('issues')).toHaveLength(fetched)
   })
 
   it('カードの内訳の「ガントで開く」は、見ているメンバー全員とそのマイルストーンで絞る', async () => {
@@ -748,11 +827,16 @@ describe('サマリー', () => {
         name: '見ているメンバー全員の次のマイルストーン（2026/9/16（水））の内訳を見る'
       })
     )
+    const fetched = callsTo('issues').length
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
 
-    await waitFor(() => {
-      expect(callsTo('issues').at(-1)?.params).toMatchObject({ assigneeIds: '10,20', releases: '2026-09-16' })
+    await waitFor(async () => {
+      expect(await loadFilterQuery(VIEWER.space)).toMatch(/(?:^|&)assignees=10,20&.*release=2026-09-16/u)
     })
+    expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
+    // サマリーで取ったマイルストーンの一覧と同じ条件になるので、取り直さずにそのまま描く。
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+    expect(callsTo('issues')).toHaveLength(fetched)
   })
 
   it('見ているメンバーが空のとき、合計の行の内訳の「ガントで開く」は担当者で絞らずに数えたマイルストーンで絞る', async () => {
@@ -765,13 +849,16 @@ describe('サマリー', () => {
     const fetched = callsTo('issues').length
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
 
-    await waitFor(() => {
-      expect(callsTo('issues').length).toBeGreaterThan(fetched)
+    // 合計の行はサマリーで選んでいるマイルストーン（ここでは「次回」）のまま移る。
+    await waitFor(async () => {
+      expect(await loadFilterQuery(VIEWER.space)).toContain('release=next')
     })
     expect(screen.getByRole('button', { name: 'ガント' }).getAttribute('aria-current')).toBe('page')
-    const params = callsTo('issues').at(-1)?.params
-    expect(params?.releases).toBe('2026-09-16')
-    expect(params?.assigneeIds).toBeUndefined()
+    expect(await loadFilterQuery(VIEWER.space)).not.toContain('assignees=')
+    // 「次回」は 9/16 に当たり、担当者で絞らずに数えたマイルストーンの一覧と同じ条件になる。
+    // 取り直さずにそのまま描く。
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+    expect(callsTo('issues')).toHaveLength(fetched)
   })
 
   it('期間の内訳の「ガントで開く」で、その担当者と期間で絞ったガントへ移る', async () => {

@@ -45,13 +45,6 @@ type Props = {
   projectNames: Record<number, string>
   /** 表示期間内の日本の祝日。取得前や取得に失敗したときは空配列。 */
   holidays: readonly Holiday[]
-  /**
-   * 課題を取得中かどうか。
-   *
-   * 取得中は呼び出し側が覆いをかける。その裏でスクロールバーだけが
-   * 残っていると操作できそうに見えるため、スクロールを止めて隠す。
-   */
-  loading: boolean
   /** スクロールしたときに縦方向の位置とスクロールできる量を渡す。絞り込み欄の出し入れに使う。 */
   onScrollPosition?: (position: ScrollPosition) => void
   /**
@@ -83,7 +76,6 @@ export function GanttChart({
   today,
   projectNames,
   holidays,
-  loading,
   onScrollPosition,
   releaseDates = NO_DATES,
   releaseMilestones = NO_MILESTONES,
@@ -189,7 +181,6 @@ export function GanttChart({
         ref={scrollerRef}
         className={styles.scroller}
         data-testid="gantt-scroller"
-        data-loading={loading}
         onScroll={
           onScrollPosition
             ? ({ currentTarget }) =>

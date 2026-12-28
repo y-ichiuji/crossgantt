@@ -246,7 +246,6 @@ export function SummaryDialog({
             today={today}
             projectNames={projectNames}
             holidays={holidays}
-            loading={false}
             releaseDates={scope.kind === 'release' ? scope.releaseDates : undefined}
             releaseMilestones={releaseMilestones}
             releaseMarks={releaseMarks}

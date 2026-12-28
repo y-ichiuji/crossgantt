@@ -22,14 +22,6 @@
   min-height: 0;
 }
 
-/*
- * 取得中は呼び出し側がチャート全体を覆う。覆いの裏で中身だけが
- * 動いてしまうのを避けるため、スクロールを止める。
- */
-.scroller[data-loading='true'] {
-  overflow: hidden;
-}
-
 .inner {
   position: relative;
   min-width: max-content;

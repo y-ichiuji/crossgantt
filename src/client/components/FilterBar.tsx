@@ -33,7 +33,6 @@ type Props = {
   releases: ReleaseSummary[]
   /** JST における今日。「次回」がどの日に当たるかを出すために使う。 */
   today: string
-  loading: boolean
 }
 
 const GROUP_LABELS: Record<GroupBy, string> = {
@@ -127,7 +126,7 @@ function replaceAxis(axes: GroupBy[], depth: number, axis: GroupBy | typeof NO_A
  * 数える画面なので、プロジェクト・見ているメンバー・マイルストーン・期間だけを出す。
  * ステータスやキーワードで絞ると完了した課題が抜けて進み具合が崩れるため、サマリーには出さない。
  */
-export function FilterBar({ filter, onChange, projects, members, statuses, releases, today, loading }: Props) {
+export function FilterBar({ filter, onChange, projects, members, statuses, releases, today }: Props) {
   return (
     <div className={styles.bar}>
       <MultiSelect
@@ -151,7 +150,6 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
           members={members}
           releases={releases}
           today={today}
-          loading={loading}
         />
       ) : (
         <GanttControls
@@ -162,7 +160,6 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
           statuses={statuses}
           releases={releases}
           today={today}
-          loading={loading}
         />
       )}
     </div>
@@ -175,7 +172,7 @@ export function FilterBar({ filter, onChange, projects, members, statuses, relea
  * マイルストーンも期間も、空なら既定（「次回」と今週）で数える。既定で数えていることが分かるよう、
  * マイルストーンの欄には「次回」の日付を、期間の欄には今週の日付を薄く出す。
  */
-function SummaryControls({ filter, onChange, projects, members, releases, today, loading }: Omit<Props, 'statuses'>) {
+function SummaryControls({ filter, onChange, projects, members, releases, today }: Omit<Props, 'statuses'>) {
   const isDefaultPeriod = filter.summaryFrom === ''
   const period = resolveSummaryPeriod(filter.summaryFrom, filter.summaryTo, today)
   const periodHint = isDefaultPeriod ? '指定しないときは、今週（土曜〜金曜）で数えます' : undefined
@@ -193,7 +190,6 @@ function SummaryControls({ filter, onChange, projects, members, releases, today,
         options={members.map((member) => ({ value: String(member.id), label: member.name }))}
         selected={filter.members.map(String)}
         onChange={(values) => onChange({ members: values.map(Number) })}
-        disabled={loading}
       />
 
       <MultiSelect
@@ -203,7 +199,6 @@ function SummaryControls({ filter, onChange, projects, members, releases, today,
         options={releaseOptions(releases, filter.summaryReleases, today, projects)}
         selected={filter.summaryReleases}
         onChange={(values) => onChange({ summaryReleases: parseReleaseTokens(values) })}
-        disabled={loading}
       />
 
       <label className={styles.field}>
@@ -255,7 +250,7 @@ function SummaryControls({ filter, onChange, projects, members, releases, today,
 }
 
 /** ガントの絞り込み。マイルストーンと期間はどちらか一方だけを持つ。 */
-function GanttControls({ filter, onChange, projects, members, statuses, releases, today, loading }: Props) {
+function GanttControls({ filter, onChange, projects, members, statuses, releases, today }: Props) {
   // マイルストーンで絞っている間、期間の欄は空になる。
   const inRelease = filter.releases.length > 0
   const rangeHint = inRelease ? '日付を選ぶと、マイルストーンでの絞り込みを外して期間で表示します' : undefined
@@ -269,7 +264,6 @@ function GanttControls({ filter, onChange, projects, members, statuses, releases
         selected={filter.releases}
         // URL から読み直したときと同じ並びにそろえる。
         onChange={(values) => onChange({ releases: parseReleaseTokens(values) })}
-        disabled={loading}
       />
 
       <label className={styles.field}>
@@ -301,21 +295,15 @@ function GanttControls({ filter, onChange, projects, members, statuses, releases
         options={members.map((member) => ({ value: String(member.id), label: member.name }))}
         selected={filter.assigneeIds.map(String)}
         onChange={(values) => onChange({ assigneeIds: values.map(Number) })}
-        disabled={loading}
       />
 
-      <ChartControls filter={filter} onChange={onChange} statuses={statuses} loading={loading} />
+      <ChartControls filter={filter} onChange={onChange} statuses={statuses} />
     </>
   )
 }
 
 /** ガントにだけ出す絞り込みと表示の設定。 */
-function ChartControls({
-  filter,
-  onChange,
-  statuses,
-  loading
-}: Pick<Props, 'filter' | 'onChange' | 'statuses' | 'loading'>) {
+function ChartControls({ filter, onChange, statuses }: Pick<Props, 'filter' | 'onChange' | 'statuses'>) {
   // リリースで絞るときは、期間に関係なくリリースの課題を取得するため、「日付未設定を含む」は効かない。
   const inRelease = filter.releases.length > 0
   return (
@@ -330,7 +318,6 @@ function ChartControls({
         }))}
         selected={filter.statusNames}
         onChange={(values) => onChange({ statusNames: values })}
-        disabled={loading}
       />
 
       {/*
