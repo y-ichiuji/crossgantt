@@ -4,6 +4,7 @@ import {
   barGeometry,
   buildChildIndex,
   buildScale,
+  descendsFrom,
   filterByRange,
   formatPeriod,
   groupIssues,
@@ -15,6 +16,7 @@ import {
   issuesToCount,
   minorTicks,
   monthTicks,
+  nestedIssueIds,
   FALLBACK_STATUS_COLOR,
   PROJECT_COLORS,
   projectColor,
@@ -204,6 +206,50 @@ describe('buildChildIndex', () => {
 
   it('自分自身を親に指す壊れたデータは結ばない', () => {
     expect(buildChildIndex([makeIssue({ id: 1, parentIssueId: 1 })]).size).toBe(0)
+  })
+})
+
+describe('nestedIssueIds', () => {
+  it('親が同じ一覧にいる子課題と孫課題を返す', () => {
+    const nested = nestedIssueIds([
+      makeIssue({ id: 1 }),
+      makeIssue({ id: 2, parentIssueId: 1 }),
+      makeIssue({ id: 3, parentIssueId: 2 }),
+      makeIssue({ id: 4, parentIssueId: 99 })
+    ])
+    expect([...nested].toSorted((a, b) => a - b)).toEqual([2, 3])
+  })
+
+  it('親子が輪になった課題は含めず、輪にぶら下がる課題は含める', () => {
+    const nested = nestedIssueIds([
+      makeIssue({ id: 1, parentIssueId: 2 }),
+      makeIssue({ id: 2, parentIssueId: 1 }),
+      makeIssue({ id: 3, parentIssueId: 1 }),
+      makeIssue({ id: 4, parentIssueId: 4 })
+    ])
+    expect([...nested]).toEqual([3])
+  })
+})
+
+describe('descendsFrom', () => {
+  const issues = [
+    makeIssue({ id: 1 }),
+    makeIssue({ id: 2, parentIssueId: 1 }),
+    makeIssue({ id: 3, parentIssueId: 2 }),
+    makeIssue({ id: 5, parentIssueId: 6 }),
+    makeIssue({ id: 6, parentIssueId: 5 })
+  ]
+  const byId = new Map(issues.map((issue) => [issue.id, issue]))
+
+  it('祖先をたどって行に出た課題に着くか', () => {
+    expect(descendsFrom(issues[2], byId, new Set([1]))).toBe(true)
+    expect(descendsFrom(issues[2], byId, new Set([2]))).toBe(true)
+    expect(descendsFrom(issues[0], byId, new Set([1]))).toBe(false)
+    expect(descendsFrom(issues[2], byId, new Set([9]))).toBe(false)
+  })
+
+  it('親子が輪になっていても止まる', () => {
+    expect(descendsFrom(issues[3], byId, new Set([1]))).toBe(false)
   })
 })
 

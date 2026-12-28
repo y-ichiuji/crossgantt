@@ -5,6 +5,7 @@ import {
   barGeometry,
   buildChildIndex,
   buildScale,
+  descendsFrom,
   filterByRange,
   formatPeriod,
   groupIssues,
@@ -13,6 +14,7 @@ import {
   isOverdue,
   minorTicks,
   monthTicks,
+  nestedIssueIds,
   readableTextColor,
   releaseTickTitles,
   resolveBar,
@@ -93,8 +95,8 @@ export function GanttChart({
 }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  // 子課題を開いている行。キーは `IssueBranch` の `rowKey`。
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  // 子課題を閉じた行。キーは `IssueBranch` の `rowKey`。最初はすべて開いておく。
+  const [collapsedBranches, setCollapsedBranches] = useState<Set<string>>(() => new Set())
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
 
   const scale = useMemo(() => buildScale(filter.from, filter.to, filter.zoom), [filter.from, filter.to, filter.zoom])
@@ -113,16 +115,18 @@ export function GanttChart({
     () => groupIssues(dated, filter.groupBy, today, projectNames, releaseMode ? { releaseDates } : {}),
     [dated, filter.groupBy, today, projectNames, releaseMode, releaseDates]
   )
+  const datedIds = useMemo(() => new Set(dated.map((issue) => issue.id)), [dated])
   // マイルストーンの期限日で描ける課題も、その期限日が表示期間の外ならチャートに
   // 出ない。どこにも出ずに消えないよう、チャートに出なかったものは一覧へ回す。
+  // 行に出た課題の子孫は、その課題の下にバーの無い行として出るので回さない。
   // リリースで絞り込んでいるときは、取得した課題がすべて行に出ているので要らない。
   const undated = useMemo(() => {
     if (releaseMode) {
       return []
     }
-    const shown = new Set(dated.map((issue) => issue.id))
-    return issues.filter((issue) => hasNoDate(issue) && !shown.has(issue.id))
-  }, [issues, dated, releaseMode])
+    const byId = new Map(issues.map((issue) => [issue.id, issue]))
+    return issues.filter((issue) => hasNoDate(issue) && !datedIds.has(issue.id) && !descendsFrom(issue, byId, datedIds))
+  }, [issues, datedIds, releaseMode])
   // リリースで絞り込んでいるときは、進み具合を数えるために完了した課題も取得している。
   // 行に出すかどうかは、ふだんと同じく「完了を含む」で決める。
   const showClosed = !releaseMode || filter.includeClosed
@@ -165,7 +169,7 @@ export function GanttChart({
   }, [todayLeft, filter.zoom, scale.pxPerDay])
 
   const toggleGroup = (key: string) => setCollapsed((prev) => toggled(prev, key))
-  const toggleChildren = (key: string) => setExpanded((prev) => toggled(prev, key))
+  const toggleChildren = (key: string) => setCollapsedBranches((prev) => toggled(prev, key))
 
   const showTooltip = (issue: GanttIssue, event: { clientX: number; clientY: number }) => {
     setTooltip({ issue, x: event.clientX, y: event.clientY, overdue: isOverdue(issue, today) })
@@ -286,7 +290,8 @@ export function GanttChart({
               showClosed={showClosed}
               narrowed={filter.statusNames.length > 0 || filter.keyword.trim() !== ''}
               childIndex={childIndex}
-              expanded={expanded}
+              datedIds={datedIds}
+              collapsedBranches={collapsedBranches}
               onToggleChildren={toggleChildren}
               onShowTooltip={showTooltip}
               onHideTooltip={hideTooltip}
@@ -328,8 +333,8 @@ type RowProps = {
   today: string
   /** 親課題 ID から子課題を引く表。 */
   childIndex: Map<number, GanttIssue[]>
-  /** 子課題を開いている行の `rowKey`。 */
-  expanded: Set<string>
+  /** 子課題を閉じた行の `rowKey`。 */
+  collapsedBranches: Set<string>
   onToggleChildren: (rowKey: string) => void
   onShowTooltip: (issue: GanttIssue, event: { clientX: number; clientY: number }) => void
   onHideTooltip: () => void
@@ -386,6 +391,7 @@ function GroupSection({
   progressMilestones,
   showClosed,
   narrowed,
+  datedIds,
   ...rowProps
 }: RowProps & {
   group: GanttGroup
@@ -400,9 +406,16 @@ function GroupSection({
   showClosed: boolean
   /** ステータスかキーワードで絞っているか。見出しに完了数を出さない。 */
   narrowed: boolean
+  /** いずれかのグループに行として入った課題の ID。 */
+  datedIds: ReadonlySet<number>
 }) {
   const isCollapsed = collapsed.has(group.key)
   const issues = showClosed ? group.issues : group.issues.filter((issue) => !issue.isClosed)
+  // 親がこのグループの行にいる子課題は、親の下にだけ出す。
+  const nested = nestedIssueIds(issues)
+  // 親の下に置くのは、親がこのグループの行にいる子課題と、どのグループの行にもいない子課題
+  // （表示期間の外や日付の無いもの）。別のグループにいる子課題は、そのグループの行に残す。
+  const placeUnder = (child: GanttIssue) => nested.has(child.id) || !datedIds.has(child.id)
   return (
     <div>
       <div className={styles.groupRow} data-depth={group.depth}>
@@ -454,19 +467,23 @@ function GroupSection({
               progressMilestones={progressMilestones}
               showClosed={showClosed}
               narrowed={narrowed}
+              datedIds={datedIds}
               {...rowProps}
             />
           ))}
-          {issues.map((issue) => (
-            <IssueBranch
-              key={issue.id}
-              issue={issue}
-              depth={group.depth + 1}
-              rowKey={`${group.key}#${issue.id}`}
-              ancestors={[]}
-              {...rowProps}
-            />
-          ))}
+          {issues
+            .filter((issue) => !nested.has(issue.id))
+            .map((issue) => (
+              <IssueBranch
+                key={issue.id}
+                issue={issue}
+                depth={group.depth + 1}
+                rowKey={`${group.key}#${issue.id}`}
+                ancestors={[]}
+                placeUnder={placeUnder}
+                {...rowProps}
+              />
+            ))}
         </>
       )}
     </div>
@@ -541,14 +558,14 @@ function GroupProgress({
 /**
  * 課題の行と、開いていればその子課題・孫課題の行。
  *
- * 子課題は通常の一覧にも出ているが、親の直下にも重ねて出す。親子の関係を
- * 並びで追えるようにするためで、件数や遅延の数には足さない。
+ * 親子の関係を並びで追えるよう、子課題は親の直下に字下げして出す。
  */
 function IssueBranch({
   issue,
   depth,
   rowKey,
   ancestors,
+  placeUnder,
   ...rowProps
 }: RowProps & {
   issue: GanttIssue
@@ -560,12 +577,14 @@ function IssueBranch({
   rowKey: string
   /** 祖先の課題 ID。親子が輪になった壊れたデータで無限に開かないようにする。 */
   ancestors: number[]
+  /** この子課題を親の下に置くか。別のグループの行にいる子課題は置かない。 */
+  placeUnder: (child: GanttIssue) => boolean
 }) {
   // 開閉に使う 3 つはここで使い切り、残りは行の描画へそのまま渡す。
-  const { childIndex, expanded, onToggleChildren, ...rowDisplayProps } = rowProps
+  const { childIndex, collapsedBranches, onToggleChildren, ...rowDisplayProps } = rowProps
   const lineage = [...ancestors, issue.id]
-  const children = (childIndex.get(issue.id) ?? []).filter((child) => !lineage.includes(child.id))
-  const isExpanded = children.length > 0 && expanded.has(rowKey)
+  const children = (childIndex.get(issue.id) ?? []).filter((child) => !lineage.includes(child.id) && placeUnder(child))
+  const isExpanded = children.length > 0 && !collapsedBranches.has(rowKey)
   return (
     <>
       <IssueRow
@@ -585,6 +604,7 @@ function IssueBranch({
               depth={depth + 1}
               rowKey={`${rowKey}>${child.id}`}
               ancestors={lineage}
+              placeUnder={placeUnder}
               {...rowProps}
             />
           ))
@@ -618,7 +638,7 @@ function IssueRow({
   childCount: number
   isExpanded: boolean
   onToggleChildren: () => void
-  /** 親の直下に重ねて出した子課題・孫課題の行かどうか。通常の行と見分けられるようにする。 */
+  /** 親の直下に出した子課題・孫課題の行かどうか。字下げだけでなく印でも見分けられるようにする。 */
   isChild: boolean
 }) {
   const resolved = resolveBar(issue, today)

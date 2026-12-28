@@ -645,6 +645,58 @@ export function buildChildIndex(issues: GanttIssue[]): Map<number, GanttIssue[]>
   return index
 }
 
+/**
+ * 親が同じ一覧にいて、その下に並べる課題の ID。
+ *
+ * 親子が輪になった壊れたデータでは、輪の課題をどれも含めない。どれかを親の下へ入れると、
+ * 輪のすべてが誰かの下に入り、根の行が無くなって一覧から消えてしまうため。
+ */
+export function nestedIssueIds(issues: readonly GanttIssue[]): Set<number> {
+  const byId = new Map(issues.map((issue) => [issue.id, issue]))
+  const nested = new Set<number>()
+  for (const issue of issues) {
+    if (issue.parentIssueId !== null && byId.has(issue.parentIssueId) && !returnsTo(issue, byId)) {
+      nested.add(issue.id)
+    }
+  }
+  return nested
+}
+
+/** 祖先をたどると自分に戻るか。 */
+function returnsTo(issue: GanttIssue, byId: ReadonlyMap<number, GanttIssue>): boolean {
+  const seen = new Set<number>()
+  let parentId = issue.parentIssueId
+  while (parentId !== null && !seen.has(parentId)) {
+    if (parentId === issue.id) {
+      return true
+    }
+    seen.add(parentId)
+    parentId = byId.get(parentId)?.parentIssueId ?? null
+  }
+  return false
+}
+
+/**
+ * 祖先のどれかが `rowIds` に含まれるか。祖先は `byId` の課題の中でたどり、
+ * 親子が輪になっていても止まる。
+ */
+export function descendsFrom(
+  issue: GanttIssue,
+  byId: ReadonlyMap<number, GanttIssue>,
+  rowIds: ReadonlySet<number>
+): boolean {
+  const seen = new Set<number>([issue.id])
+  let parentId = issue.parentIssueId
+  while (parentId !== null && !seen.has(parentId)) {
+    if (rowIds.has(parentId)) {
+      return true
+    }
+    seen.add(parentId)
+    parentId = byId.get(parentId)?.parentIssueId ?? null
+  }
+  return false
+}
+
 // --- タイムラインの座標計算 ---
 
 /** ズームごとの 1 日あたりのピクセル数。 */
