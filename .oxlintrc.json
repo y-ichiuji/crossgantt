@@ -33,7 +33,8 @@
     { "name": "no-unsanitized", "specifier": "eslint-plugin-no-unsanitized" },
     { "name": "regexp", "specifier": "eslint-plugin-regexp" },
     { "name": "testing-library", "specifier": "eslint-plugin-testing-library" },
-    { "name": "sonarjs", "specifier": "eslint-plugin-sonarjs" }
+    { "name": "sonarjs", "specifier": "eslint-plugin-sonarjs" },
+    { "name": "query", "specifier": "@tanstack/eslint-plugin-query" }
   ],
   "rules": {
     "no-console": [
@@ -180,6 +181,18 @@
     "hooks/unsupported-syntax": "error",
     "hooks/config": "error",
     "hooks/gating": "error",
+
+    // TanStack Query の推奨設定（recommended-strict）。クエリキーに含め忘れた変数で
+    // 別の条件のキャッシュを返す、描画のたびに QueryClient を作り直す、といった
+    // 型では止まらない誤りを検出する。キーと取得関数は `queryOptions` で組にして書く。
+    "query/exhaustive-deps": "error",
+    "query/no-rest-destructuring": "error",
+    "query/stable-query-client": "error",
+    "query/no-unstable-deps": "error",
+    "query/infinite-query-property-order": "error",
+    "query/no-void-query-fn": "error",
+    "query/mutation-property-order": "error",
+    "query/prefer-query-options": "error",
 
     // styles.xxx が CSS 側に無い（あるいは CSS 側が使われていない）のを検出する。
     // CSS Modules はタイプミスしても undefined になるだけで気付けない。
