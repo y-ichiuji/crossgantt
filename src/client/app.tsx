@@ -265,7 +265,7 @@ type PageRequests = {
   period: IssuesQuery | null
 }
 
-type PageFetch = { request: IssuesQuery | null; result: UseQueryResult<IssuesResponse> }
+type IssuesResult = UseQueryResult<IssuesResponse>
 
 /**
  * 表示中のページの課題を取る。ガントは 1 本、サマリーはマイルストーンと期間の 2 本。
@@ -276,33 +276,39 @@ type PageFetch = { request: IssuesQuery | null; result: UseQueryResult<IssuesRes
  */
 function useIssuePage(scope: string, onSummary: boolean, requests: PageRequests, active: boolean, ready: boolean) {
   const enabled = active && ready
-  const gantt = useIssues(scope, requests.gantt, enabled && !onSummary)
-  const milestone = useIssues(scope, requests.milestone, enabled && onSummary)
-  const period = useIssues(scope, requests.period, enabled && onSummary)
+  const ganttResult = useIssues(scope, requests.gantt, enabled && !onSummary)
+  const milestoneResult = useIssues(scope, requests.milestone, enabled && onSummary)
+  const periodResult = useIssues(scope, requests.period, enabled && onSummary)
 
-  const fetches: PageFetch[] = onSummary
-    ? [
-        { request: requests.milestone, result: milestone },
-        { request: requests.period, result: period }
-      ]
-    : [{ request: requests.gantt, result: gantt }]
-  const used = fetches.map(({ request, result }) => (active && request !== null ? result : null))
-  const responses = used.map((result) => result?.data)
-  const [first = NO_ISSUES, second = NO_ISSUES] = responses.map((response) => response?.issues ?? NO_ISSUES)
+  /** 画面に使う結果。取らない一覧と、別のページのための一覧は null にする。 */
+  const use = (shown: boolean, request: IssuesQuery | null, result: IssuesResult) =>
+    active && shown && request !== null ? result : null
+  const gantt = use(!onSummary, requests.gantt, ganttResult)
+  const milestone = use(onSummary, requests.milestone, milestoneResult)
+  const period = use(onSummary, requests.period, periodResult)
+  const shown = [gantt, milestone, period].filter((result) => result !== null)
+  /**
+   * 描ける結果がまだ無い（初めての条件を取っている途中や、リリースの一覧を待っている間）。
+   *
+   * 前の条件の結果を出し続けている間はこれに当たらない。取れなかった場合も、
+   * 空の結果とエラーを出すので当たらない。
+   */
+  const awaiting = shown.some((result) => result.data === undefined && !result.isError)
   return {
-    issues: onSummary ? NO_ISSUES : first,
-    milestoneIssues: onSummary ? first : NO_ISSUES,
-    periodIssues: second,
-    truncated: responses.some((response) => response?.truncated === true),
-    noDateTruncated: responses.some((response) => response?.noDateTruncated === true),
+    issues: gantt?.data?.issues ?? NO_ISSUES,
+    milestoneIssues: milestone?.data?.issues ?? NO_ISSUES,
+    periodIssues: period?.data?.issues ?? NO_ISSUES,
+    truncated: shown.some((result) => result.data?.truncated === true),
+    noDateTruncated: shown.some((result) => result.data?.noDateTruncated === true),
+    awaiting,
     /**
-     * 描ける結果がまだ無い（初めての条件を取っている途中や、リリースの一覧を待っている間）。
+     * 出している結果が、いまの条件で取り終えたものでない（取得中か、前の条件の結果）。
      *
-     * 前の条件の結果を出し続けている間はこれに当たらない。取れなかった場合も、
-     * 空の結果とエラーを出すので当たらない。
+     * サマリーはこの間、内訳を開けないようにする。古い一覧で開くと、結果が届いた時点で
+     * 中身が黙って入れ替わるため。
      */
-    awaiting: used.some((result) => result !== null && result.data === undefined && !result.isError),
-    errors: used.map((result) => result?.error ?? null)
+    busy: awaiting || shown.some((result) => result.isFetching || result.isPlaceholderData),
+    errors: shown.map((result) => result.error)
   }
 }
 
@@ -587,12 +593,6 @@ function CrossGantt() {
 
   // --- 課題取得 ---
 
-  /**
-   * 取得条件だけを取り出したオブジェクト。
-   *
-   * グルーピング軸やズームを変えただけで再取得が走らないよう、
-   * 依存はプリミティブに畳んだキーだけで表現している。
-   */
   // 「次回」は、選択中のプロジェクトにあるリリースの一覧と今日から決まる。
   const releaseDates = useMemo(
     () => resolveReleaseDates(filter.releases, releases, today),
@@ -627,6 +627,12 @@ function CrossGantt() {
     includeNoDate: queryNoDate
   } = fetchConditions(filter, today)
 
+  /**
+   * 取得条件だけを取り出したオブジェクト。
+   *
+   * グルーピング軸やズームを変えただけで再取得が走らないよう、
+   * 依存はプリミティブに畳んだキーだけで表現している。
+   */
   const query = useMemo<IssuesQuery>(
     () => ({
       projectIds: parseIdList(projectIdsKey),
@@ -892,7 +898,7 @@ function CrossGantt() {
             releaseDates={summaryReleaseDates}
             nextRelease={summaryTokensKey === NEXT_RELEASE}
             period={summaryPeriod}
-            loading={awaitingIssues}
+            loading={page.busy}
             today={today}
             releaseMilestones={releaseMilestones}
             members={watchedMembers}

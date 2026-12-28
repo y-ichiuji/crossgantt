@@ -794,6 +794,37 @@ describe('サマリー', () => {
     expect(screen.getByRole('button', { name: 'サマリー' }).getAttribute('aria-current')).toBe('page')
   })
 
+  it('取り直している間も前の数字は出し続けるが、欄は押せないようにする', async () => {
+    // 古い一覧で内訳を開くと、結果が届いた時点で中身が黙って入れ替わるため。
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
+    install((call) =>
+      call.name === 'issues' && call.params.refresh === '1'
+        ? new Promise<ApiEnvelope>((resolve) => {
+            pending.push(resolve)
+          })
+        : summaryResponder()(call)
+    )
+    const user = userEvent.setup()
+
+    render(<App />)
+    const cell = await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u })
+    expect(cell.getAttribute('aria-disabled')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '再読込' }))
+    await waitFor(() => {
+      expect(pending).toHaveLength(2)
+    })
+    expect(cell.getAttribute('aria-disabled')).toBe('true')
+
+    for (const resolve of pending) {
+      resolve(summaryResponder()({ name: 'issues', params: {} }) as ApiEnvelope)
+    }
+    await waitFor(() => {
+      expect(cell.getAttribute('aria-disabled')).toBeNull()
+    })
+  })
+
   it('マイルストーンの内訳の「ガントで開く」で、その担当者とマイルストーンで絞ったガントへ移る', async () => {
     installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
     install(summaryResponder())

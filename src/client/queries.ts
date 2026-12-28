@@ -64,7 +64,7 @@ function refreshSet(client: QueryClient): Set<string> {
 
 /** このクエリに再読込の印が付いていれば、外して true を返す。 */
 function takeRefresh(client: QueryClient, queryKey: QueryKey): boolean {
-  return refreshSet(client).delete(hashKey(queryKey))
+  return pendingRefresh.get(client)?.delete(hashKey(queryKey)) ?? false
 }
 
 export function createQueryClient(): QueryClient {
