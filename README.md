@@ -370,7 +370,8 @@ GitHub Flow に沿っています。
 
 React 19 + Vite + Google Apps Script（Web アプリ）。サーバー側は Apps Script の
 `UrlFetchApp` / `CacheService` / `PropertiesService` / `LockService` の上に組んでおり、
-外部ライブラリには依存していません。ガントチャートは flex 行 + 絶対配置バーで
+外部ライブラリには依存していません。クライアントは取得結果のキャッシュと取得状態の管理に
+TanStack Query を使います。ガントチャートは flex 行 + 絶対配置バーで
 自前実装しており、外部のガントライブラリにも依存していません。
 
 Apps Script には `fetch` も `Promise` を待つ手段も無いため、サーバー側は最初から
