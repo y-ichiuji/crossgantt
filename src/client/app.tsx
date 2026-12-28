@@ -768,26 +768,34 @@ export default function App() {
     [handleScroll]
   )
 
-  // サマリーの表を押したら、その担当者で絞ったガントへ移る。マイルストーンの欄ならそのマイルストーンで、
-  // 期間の欄ならその期間で絞る。名前ならガントで選んでいるマイルストーンと期間のまま移る。
+  // サマリーの名前か内訳の「ガントで開く」を押したら、その担当者で絞ったガントへ移る。担当者が無ければ
+  // 見ているメンバー全員で絞る。マイルストーンの内訳ならそのマイルストーンで、期間の内訳ならその期間で絞る。
+  // 名前ならガントで選んでいるマイルストーンと期間のまま移る。
   const showGantt = useCallback(
-    ({ assigneeId, scope }: GanttTarget) => {
-      const base = { assigneeIds: [assigneeId], view: 'gantt' as const }
-      // 欄から移るときは、欄で数えた課題がガントから抜けないよう、ステータスとキーワードを外して
+    ({ assigneeId, scope, releaseDate }: GanttTarget) => {
+      const base = {
+        assigneeIds: assigneeId === null ? parseIdList(membersKey) : [assigneeId],
+        view: 'gantt' as const
+      }
+      // 内訳から移るときは、内訳で数えた課題がガントから抜けないよう、ステータスとキーワードを外して
       // 完了した課題も出す。キーワードは取得へ間を置いて反映するため、その値も合わせて空にする。
-      // 期間の欄では、開始日だけの課題（ガントは今日まで伸ばす）と親課題のぶん、行が多く出ることがある。
-      const sameAsCell = { ...base, statusNames: [], keyword: '', includeClosed: true }
+      // ガントは子課題のある親課題も行に出すため、内訳より行が多く出ることがある。期間ではさらに、
+      // 開始日だけの課題（ガントは今日まで伸ばす）のぶんも増える。
+      const sameAsBreakdown = { ...base, statusNames: [], keyword: '', includeClosed: true }
       if (scope === 'release') {
         setDebouncedKeyword('')
-        patchFilter({ ...sameAsCell, releases: summaryTokensKey.split(',') })
+        patchFilter({
+          ...sameAsBreakdown,
+          releases: releaseDate === undefined ? summaryTokensKey.split(',') : [releaseDate]
+        })
       } else if (scope === 'period') {
         setDebouncedKeyword('')
-        patchFilter({ ...sameAsCell, from: summaryPeriod.from, to: summaryPeriod.to })
+        patchFilter({ ...sameAsBreakdown, from: summaryPeriod.from, to: summaryPeriod.to })
       } else {
         patchFilter(base)
       }
     },
-    [patchFilter, summaryTokensKey, summaryPeriod]
+    [patchFilter, membersKey, summaryTokensKey, summaryPeriod]
   )
 
   // サマリーで見ているメンバー。名前は一覧が届く前は ID で代える。
@@ -906,6 +914,10 @@ export default function App() {
             onShowGantt={showGantt}
             onScrollPosition={handleChartScroll}
             releasesFailed={releasesError !== null}
+            projectNames={projectNames}
+            releaseMarks={releaseMarks}
+            zoom={filter.zoom}
+            loadHolidays={getHolidays}
           />
         ) : (
           <GanttChart

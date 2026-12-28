@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { overlaps } from '../../shared/date'
 import {
@@ -66,6 +66,8 @@ type Props = {
   releaseMarks?: readonly ReleaseMark[]
   /** マイルストーンの一覧を取得できなかったか。「次回」が何にも当たらない原因の出し分けに使う。 */
   releasesFailed?: boolean
+  /** 描いたときに、今日の少し手前まで横にスクロールしておくか。範囲が今日を含まなければ何もしない。 */
+  scrollToToday?: boolean
 }
 
 /** 行の高さ（px）。CSS 側の値と合わせること。 */
@@ -86,8 +88,10 @@ export function GanttChart({
   releaseDates = NO_DATES,
   releaseMilestones = NO_MILESTONES,
   releaseMarks = NO_MARKS,
-  releasesFailed = false
+  releasesFailed = false,
+  scrollToToday = false
 }: Props) {
+  const scrollerRef = useRef<HTMLDivElement>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   // 子課題を開いている行。キーは `IssueBranch` の `rowKey`。
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -142,6 +146,24 @@ export function GanttChart({
   const holidayByKey = useMemo(() => new Map(holidayBandList.map((band) => [band.key, band.label])), [holidayBandList])
   const todayColumn = useMemo(() => todayBand(scale, filter.zoom, today), [scale, filter.zoom, today])
 
+  // 範囲の左端から描くと、長いマイルストーンでは今日が画面の外になる。今日の前の数日（日以外の
+  // 目盛りでは前の 2 週）も見えるよう、少し手前で止める。課題名の列は左に重ねて固定しているため、
+  // スクロール量はそのままタイムラインの左端の位置になる。開いた直後の 1 回だけ合わせ、その後の
+  // 利用者のスクロールは動かさない。
+  // layout effect は親より子が先に動くため、<dialog> の中では showModal() の前になり、描かれていない
+  // 要素へのスクロールとして捨てられる。親の layout effect が済んだあとに動く passive effect で合わせる。
+  const todayLeft = scrollToToday ? todayColumn?.left : undefined
+  const scrolledToToday = useRef(false)
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    if (scrolledToToday.current || !scroller || todayLeft === undefined) {
+      return
+    }
+    scrolledToToday.current = true
+    const lead = filter.zoom === 'day' ? scale.pxPerDay * 3 : scale.pxPerDay * 14
+    scroller.scrollLeft = Math.max(0, todayLeft - lead)
+  }, [todayLeft, filter.zoom, scale.pxPerDay])
+
   const toggleGroup = (key: string) => setCollapsed((prev) => toggled(prev, key))
   const toggleChildren = (key: string) => setExpanded((prev) => toggled(prev, key))
 
@@ -164,6 +186,7 @@ export function GanttChart({
   return (
     <>
       <div
+        ref={scrollerRef}
         className={styles.scroller}
         data-testid="gantt-scroller"
         data-loading={loading}

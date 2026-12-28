@@ -1,0 +1,37 @@
+/* 残りの件数。並べる枠が広ければ、完了 / 全体を右端に寄せる。 */
+.count {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.count strong {
+  color: var(--text);
+  font-size: 20px;
+}
+
+.total {
+  margin-left: auto;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.overdue {
+  composes: badgeOverdue from '../styles/controls.module.css';
+}
+
+.review {
+  composes: badgeReview from '../styles/controls.module.css';
+}
+
+.plain {
+  composes: badge from '../styles/controls.module.css';
+  background: var(--surface-alt);
+  color: var(--text-muted);
+}

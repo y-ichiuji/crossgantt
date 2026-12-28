@@ -390,6 +390,27 @@ describe('目盛りと今日の列', () => {
     setup([makeIssue()], { zoom: 'week' })
     expect(document.querySelectorAll('[data-testid="weekend-band"]')).toHaveLength(0)
   })
+
+  it('指定すると、描いたときに今日の 3 日前まで横にスクロールしておく', () => {
+    render(
+      <GanttChart
+        issues={[makeIssue()]}
+        filter={{ ...FILTER, zoom: 'day' }}
+        today={TODAY}
+        projectNames={{ 100: 'PJA プロジェクトA' }}
+        holidays={[]}
+        loading={false}
+        scrollToToday
+      />
+    )
+    // 表示期間は 9/1 から、今日は 9/10。1 日 30px なので、今日の列は 270px、その 3 日前は 180px。
+    expect(screen.getByTestId('gantt-scroller').scrollLeft).toBe(180)
+  })
+
+  it('指定しなければ、左端から描く', () => {
+    setup([makeIssue()], { zoom: 'day' })
+    expect(screen.getByTestId('gantt-scroller').scrollLeft).toBe(0)
+  })
 })
 
 describe('読み込み中', () => {
