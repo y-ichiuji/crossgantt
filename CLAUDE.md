@@ -54,6 +54,7 @@ Backlog のレート制限は区分ごとに 1 分あたりの回数で効きま
 - `CacheService` は 1 キー 100KB までなので、大きな応答は `src/server/cache.ts` が断片に分けて保持する
 - ブラウザ側も `src/client/queries.ts`（TanStack Query）で取得結果を覚える。`staleTime` は
   `src/server/api.ts` の `MASTER_TTL` / `ISSUES_TTL` と揃えてあるので、片方を変えたらもう片方も変える
+  （祝日は一度取れば変わらないため対象外で、取り直さない）
 - `GanttIssue` に項目を足したら `src/server/api.ts` の `ISSUES_SCHEMA_VERSION` を上げる。
   上げないとデプロイ直後の TTL のあいだ、項目の欠けた内容がキャッシュから返り続ける
 
