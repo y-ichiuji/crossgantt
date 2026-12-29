@@ -5,10 +5,10 @@
  * サーバーへ問い合わせずに即座に描く。`google.script.run` の 1 回はサーバー側の
  * キャッシュに当たっても 1 秒前後かかるため、ここで省ける往復は体感に直結する。
  *
- * どのキーにも見ている利用者（スペースと利用者 ID）を含める。プロジェクト ID も
+ * 祝日を除くどのキーにも、見ている利用者（スペースと利用者 ID）を含める。プロジェクト ID も
  * ユーザー ID もスペースごとの採番なので、入り直した別アカウントへ前の人の結果を
- * 出さないためである（ログアウトではキャッシュごと捨てるが、401 で戻されたあとに
- * 別アカウントで入り直す経路もある）。
+ * 出さないためである。ログアウトと 401 ではキャッシュごと捨てているが、捨て忘れる経路が
+ * 増えても別の人の結果が出ないよう、キーの側でも分けておく。
  */
 
 import { hashKey, QueryClient, queryOptions, skipToken } from '@tanstack/react-query'
@@ -21,8 +21,14 @@ import { getHolidays, getIssues, getMembers, getProjects, getReleases, getStatus
  * マスタ情報（プロジェクト・担当者・ステータス・リリース）を取り直すまでの時間。
  * サーバー側のキャッシュ（`src/server/api.ts` の `MASTER_TTL`）と揃える。
  * これより短くしても、サーバーのキャッシュから同じ内容が返るだけで往復が増える。
+ *
+ * 表示していない組のぶんも同じ時間だけ残す（`gcTime`）。既定の 5 分のままだと、
+ * プロジェクトの組を行き来したときに 30 分を待たずに取り直すことになる。
  */
 const MASTER_STALE_MS = 30 * 60 * 1000
+
+/** 表示していない期間の祝日を覚えておく時間。 */
+const HOLIDAYS_GC_MS = 24 * 60 * 60 * 1000
 
 /** 課題を取り直すまでの時間。理由はマスタと同じで、サーバーの `ISSUES_TTL` と揃える。 */
 const ISSUES_STALE_MS = 3 * 60 * 1000
@@ -40,6 +46,14 @@ function isReloadTarget(query: { meta?: Record<string, unknown> }): boolean {
 
 /** 課題の取得すべてに当たる絞り込み。取得中かどうかを課題に限って見るときに使う。 */
 export const ISSUES_FILTERS = { queryKey: ['issues'] }
+
+/**
+ * 画面に「更新中」と出す取得の絞り込み。再読込の対象と同じく、祝日は数えない。
+ *
+ * 祝日は期間が変わるたびに裏で取るだけで、取れなくても背景が出ないだけである。
+ * 数えると、そのたびに再読込ボタンが押せなくなり、止める理由（同じ取得を重ねない）にも当たらない。
+ */
+export const INDICATED_FILTERS = { predicate: isReloadTarget }
 
 /**
  * 次の 1 回だけサーバーのキャッシュを無視して取るクエリ（`queryHash`）。
@@ -77,7 +91,11 @@ export function createQueryClient(): QueryClient {
         // 画面は開きっぱなしで使われ、タブを行き来するたびに取り直すと Backlog の
         // レート制限を無駄に使う。取り直すのは再読込ボタンと、古くなった条件を開いたときだけ。
         refetchOnWindowFocus: false,
-        refetchOnReconnect: false
+        refetchOnReconnect: false,
+        // 既定の 'online' は、ブラウザがオフラインと判断している間の取得を失敗させずに止める。
+        // 止まった取得は取得中にも数えられず、帯もエラーも出ないまま反応が無くなる。
+        // `google.script.run` は fetch ではないため、失敗はそのまま利用者に見せる。
+        networkMode: 'always'
       }
     }
   })
@@ -92,10 +110,9 @@ export async function reloadQueries(client: QueryClient): Promise<void> {
   const set = refreshSet(client)
   // 印を付けるのは、この直後に取り直しが走るクエリだけ（`invalidateQueries` が
   // 取り直す対象と同じ条件）。無効なクエリに付けると、有効になった最初の取得まで残る。
+  // `active` は有効な observer がいるクエリだけで、取得しない（`enabled: false` や `skipToken`）ものは含まない。
   for (const query of client.getQueryCache().findAll({ type: 'active', predicate: isReloadTarget })) {
-    if (!query.isDisabled()) {
-      set.add(query.queryHash)
-    }
+    set.add(query.queryHash)
   }
   await client.invalidateQueries({ predicate: isReloadTarget })
 }
@@ -110,6 +127,7 @@ export function projectsQuery(scope: string) {
     queryKey: ['projects', scope],
     queryFn: ({ client, queryKey, signal }) => getProjects(takeRefresh(client, queryKey), signal),
     staleTime: MASTER_STALE_MS,
+    gcTime: MASTER_STALE_MS,
     meta: RELOAD_TARGET
   })
 }
@@ -119,6 +137,7 @@ export function membersQuery(scope: string, projectIds: number[]) {
     queryKey: ['members', scope, projectIds],
     queryFn: ({ client, queryKey, signal }) => getMembers(projectIds, takeRefresh(client, queryKey), signal),
     staleTime: MASTER_STALE_MS,
+    gcTime: MASTER_STALE_MS,
     meta: RELOAD_TARGET
   })
 }
@@ -128,6 +147,7 @@ export function statusesQuery(scope: string, projectIds: number[]) {
     queryKey: ['statuses', scope, projectIds],
     queryFn: ({ client, queryKey, signal }) => getStatuses(projectIds, takeRefresh(client, queryKey), signal),
     staleTime: MASTER_STALE_MS,
+    gcTime: MASTER_STALE_MS,
     meta: RELOAD_TARGET
   })
 }
@@ -138,6 +158,7 @@ export function releasesQuery(scope: string, projectIds: number[], today: string
     queryKey: ['releases', scope, projectIds, today],
     queryFn: ({ client, queryKey, signal }) => getReleases(projectIds, today, takeRefresh(client, queryKey), signal),
     staleTime: MASTER_STALE_MS,
+    gcTime: MASTER_STALE_MS,
     meta: RELOAD_TARGET
   })
 }
@@ -160,6 +181,9 @@ export function holidaysQuery(from: string, to: string) {
   return queryOptions({
     queryKey: ['holidays', from, to],
     queryFn: ({ signal }) => getHolidays(from, to, signal),
-    staleTime: Number.POSITIVE_INFINITY
+    staleTime: Number.POSITIVE_INFINITY,
+    // 表示していない期間のぶんも 1 日は残す。既定の 5 分で捨てると、期間を行き来したときに取り直す。
+    // 捨てないままにすると、マイルストーンで絞るたびに範囲の違うキーが増え続ける。
+    gcTime: HOLIDAYS_GC_MS
   })
 }

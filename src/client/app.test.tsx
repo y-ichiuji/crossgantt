@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -233,8 +234,8 @@ describe('ログイン済みの表示', () => {
   })
 
   it('取得中にプロジェクト選択を空にしても読み込み中のまま固まらない', async () => {
-    // 取得を中断すると `finally` は「中断済み」として読み込み状態を下ろさない。
-    // 続く実行が早期 return すると、下ろす機会が二度と来ない。
+    // プロジェクトを外すと、取得中だった課題のクエリは使われなくなる。取得中の印が
+    // 下りないまま残ると、再読込ボタンが押せないまま固まる。
     const pending: { release: (() => void) | null } = { release: null }
     const base = defaultResponder(true)
     stub?.restore()
@@ -281,6 +282,7 @@ describe('ログイン済みの表示', () => {
     expect(callsTo('projects')[1].params.refresh).toBe('1')
     expect(callsTo('statuses').at(-1)?.params.refresh).toBe('1')
     expect(callsTo('members').at(-1)?.params.refresh).toBe('1')
+    expect(callsTo('releases').at(-1)?.params.refresh).toBe('1')
   })
 
   it('未選択のまま再読込しても、次の取得へキャッシュ無視が漏れない', async () => {
@@ -301,7 +303,8 @@ describe('ログイン済みの表示', () => {
     expect(callsTo('issues')[0].params.refresh).toBeUndefined()
   })
 
-  it('ログアウトするとログイン画面に戻る', async () => {
+  it('ログアウトするとログイン画面に戻り、取得結果のキャッシュを捨てる', async () => {
+    const clear = vi.spyOn(QueryClient.prototype, 'clear')
     const user = userEvent.setup()
     render(<App />)
     await screen.findByRole('button', { name: 'ログアウト' })
@@ -309,6 +312,8 @@ describe('ログイン済みの表示', () => {
     await user.click(screen.getByRole('button', { name: 'ログアウト' }))
     expect(await screen.findByRole('button', { name: 'Backlog でログイン' })).toBeDefined()
     expect(callsTo('logout')).toHaveLength(1)
+    expect(clear).toHaveBeenCalled()
+    clear.mockRestore()
   })
 })
 
@@ -324,7 +329,9 @@ describe('エラーの扱い', () => {
     expect(screen.getByRole('alert').textContent).toContain('レート制限')
   })
 
-  it('途中で 401 になったらログイン画面に戻す', async () => {
+  it('途中で 401 になったらログイン画面に戻し、取得結果のキャッシュを捨てる', async () => {
+    // 401 を抱えたクエリが残ると、入り直した直後にもう一度ログイン画面へ戻される。
+    const clear = vi.spyOn(QueryClient.prototype, 'clear')
     install((call) =>
       call.name === 'projects' ? failure(401, 'セッションの有効期限が切れています') : defaultResponder(true)(call)
     )
@@ -332,6 +339,18 @@ describe('エラーの扱い', () => {
     render(<App />)
     expect(await screen.findByRole('button', { name: 'Backlog でログイン' })).toBeDefined()
     expect(screen.getByRole('alert').textContent).toContain('セッションの有効期限')
+    expect(clear).toHaveBeenCalled()
+    clear.mockRestore()
+  })
+
+  it('セッションの確認そのものに失敗したら、ログイン画面に理由を出す', async () => {
+    install((call) =>
+      call.name === 'session' ? failure(429, 'Backlog のレート制限に達しました') : defaultResponder(true)(call)
+    )
+
+    render(<App />)
+    expect(await screen.findByRole('button', { name: 'Backlog でログイン' })).toBeDefined()
+    expect(screen.getByRole('alert').textContent).toContain('レート制限')
   })
 
   it('コールバックが返した理由コードを説明に変えて表示する', async () => {
@@ -445,6 +464,53 @@ describe('読み込み中の表示', () => {
     expect(screen.queryByText('PJA-1')).toBeNull()
   })
 
+  it('期間を変えて前の結果が新しい期間に 1 件も入らなくても、取得中は課題が無いという案内を出さない', async () => {
+    // 前の結果を新しい期間で絞ると 0 件になる。そこで条件の見直しを促すと、取得中なのに誤った案内になる。
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    installBootstrap({ query: SELECTED_QUERY })
+    install((call) => {
+      if (call.name !== 'issues') {
+        return defaultResponder(true)(call)
+      }
+      if (call.params.from !== '2026-11-01') {
+        // 9 月だけにかかる課題 1 件。11 月からの期間には入らない。
+        return issuesEnvelope('PJA-1')
+      }
+      return new Promise<ApiEnvelope>((resolve) => {
+        pending.push(resolve)
+      })
+    })
+    render(<App />)
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+
+    fireEvent.change(screen.getByLabelText('開始'), { target: { value: '2026-11-01' } })
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+    expect(screen.getByText('課題を読み込んでいます…')).toBeDefined()
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
+
+    pending[0](ok({ issues: [], truncated: false, requestCount: 1, fetchedAt: new Date().toISOString() }))
+    expect(await screen.findByText('表示できる課題がありません。')).toBeDefined()
+  })
+
+  it('ガントの取得中にサマリーへ移ると、ガントの取得を打ち切り、取得中の表示を下ろす', async () => {
+    // 打ち切らないと、見ていないガントの取得が終わるまで帯と「更新中…」が出たまま再読込も押せない。
+    const pending = installHolding((call) => call.params.releases === undefined && call.params.closed !== '1')
+    const user = userEvent.setup()
+    render(<App />)
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+
+    await user.click(screen.getByRole('button', { name: 'サマリー' }))
+    const reload = screen.getByRole('button', { name: '再読込' }) as HTMLButtonElement
+    await waitFor(() => {
+      expect(reload.disabled).toBe(false)
+    })
+    expect(screen.queryByText('更新中…')).toBeNull()
+  })
+
   it('一度取得した条件へ戻ると、取り直さずにすぐ描く', async () => {
     installBootstrap({ query: SELECTED_QUERY })
     install(defaultResponder(true))
@@ -460,11 +526,53 @@ describe('読み込み中の表示', () => {
       expect(callsTo('issues')).toHaveLength(2)
     })
     await user.click(closed)
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 50)
-    })
+    // 取り直すなら、キーが替わった描画の effect の中で取得関数が呼ばれる。
+    // クリックの完了時点で呼ばれていなければ、この条件では取りに行っていない。
     expect(callsTo('issues')).toHaveLength(2)
+    expect(screen.queryByText('課題を読み込んでいます…')).toBeNull()
     expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
+  })
+
+  it('一度失敗した条件へ戻ったときは、取り直す間も前の結果を出し、前の失敗は出さない', async () => {
+    // 結果の無いまま失敗したクエリは、取り直しの間は「取得前」に戻るため、前の結果が出る。
+    // 失敗のまま空の結果を描くと「表示できる課題がありません」と出て、条件の見直しを促してしまう。
+    installBootstrap({ query: SELECTED_QUERY })
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    let closedCalls = 0
+    install((call) => {
+      if (call.name !== 'issues' || call.params.closed !== '1') {
+        return defaultResponder(true)(call)
+      }
+      // 1 回目は失敗させ、2 回目は保留してテストから返す。
+      closedCalls += 1
+      if (closedCalls === 1) {
+        return failure(429, 'Backlog のレート制限に達しました')
+      }
+      return new Promise<ApiEnvelope>((resolve) => {
+        pending.push(resolve)
+      })
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+
+    const closed = screen.getByRole('checkbox', { name: '完了を含む' })
+    await user.click(closed)
+    expect(await screen.findByRole('alert')).toBeDefined()
+    await user.click(closed)
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+    await user.click(closed)
+
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+    expect(screen.getAllByText('PJA-1').length).toBeGreaterThan(0)
+    expect(screen.queryByText('表示できる課題がありません。')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    pending[0](issuesEnvelope('PJA-5'))
+    expect(await screen.findAllByText('PJA-5')).not.toHaveLength(0)
   })
 
   it('取り直しに失敗しても、前に取れた結果を残したままエラーを出す', async () => {
@@ -730,6 +838,97 @@ describe('サマリー', () => {
     expect(params[1].releases).toBeUndefined()
   })
 
+  it('初めての条件を取っている間は、0 件の進み具合を出さずに読み込み中と案内する', async () => {
+    // 0 件のカードと表は、取得中なのに「進み具合 0」と読めてしまう。
+    installBootstrap({ query: 'projects=100&members=10&view=summary' })
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    install((call) =>
+      call.name === 'issues'
+        ? new Promise<ApiEnvelope>((resolve) => {
+            pending.push(resolve)
+          })
+        : summaryResponder()(call)
+    )
+
+    render(<App />)
+    expect(await screen.findByText('課題を読み込んでいます…')).toBeDefined()
+    expect(screen.queryByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeNull()
+
+    await waitFor(() => {
+      expect(pending).toHaveLength(2)
+    })
+    for (const resolve of pending) {
+      resolve(summaryResponder()({ name: 'issues', params: {} }) as ApiEnvelope)
+    }
+    expect(await screen.findByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeDefined()
+    expect(screen.queryByText('課題を読み込んでいます…')).toBeNull()
+  })
+
+  it('条件を変えたら、前の数字は出さずに新しい結果が届くまで読み込み中と案内する', async () => {
+    // 前の一覧を新しい条件で数え直すと、実際より少ない数や 0 / 0 を本物の値のように見せてしまう。
+    installBootstrap({ query: 'projects=100&view=summary' })
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    install((call) => {
+      if (call.name === 'releases') {
+        return ok(call.params.projectIds === '100' ? [] : RELEASES)
+      }
+      if (call.name === 'issues' && call.params.releases !== undefined) {
+        return new Promise<ApiEnvelope>((resolve) => {
+          pending.push(resolve)
+        })
+      }
+      return summaryResponder()(call)
+    })
+    const user = userEvent.setup()
+
+    render(<App />)
+    expect(await screen.findByText('選んだ期限日に当たるマイルストーンがありません。')).toBeDefined()
+    expect(await screen.findByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeDefined()
+
+    await user.click(screen.getByRole('button', { name: /^プロジェクト /u }))
+    await user.click(screen.getByRole('checkbox', { name: /PJB/u }))
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+    expect(screen.getByText('課題を読み込んでいます…')).toBeDefined()
+    expect(screen.queryByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeNull()
+
+    // 課題が届いて数えられると、カードが押して内訳を開ける形で出る。
+    pending[0](summaryResponder()({ name: 'issues', params: {} }) as ApiEnvelope)
+    expect(await screen.findByRole('button', { name: /（2026\/9\/16（水））の内訳を見る$/u })).toBeDefined()
+    expect(screen.getByRole('article', { name: '9/5（土）〜9/11（金）' })).toBeDefined()
+  })
+
+  it('「ガントで開く」でまだ取っていない条件へ移ったら、前に開いたガントの結果を出さずに待つ', async () => {
+    // 前に開いたガントの結果は直前の条件のものではなく、別の担当者の課題が並んでしまう。
+    installBootstrap({ query: 'projects=100&members=10,20' })
+    const pending: ((envelope: ApiEnvelope) => void)[] = []
+    install((call) => {
+      if (call.name === 'issues' && call.params.assigneeIds === '10') {
+        return new Promise<ApiEnvelope>((resolve) => {
+          pending.push(resolve)
+        })
+      }
+      return summaryResponder()(call)
+    })
+    const user = userEvent.setup()
+
+    render(<App />)
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'サマリー' }))
+    await user.click(await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
+
+    await waitFor(() => {
+      expect(pending).toHaveLength(1)
+    })
+    expect(screen.getByText('課題を読み込んでいます…')).toBeDefined()
+    expect(screen.queryByText('PJA-1')).toBeNull()
+
+    pending[0](summaryResponder()({ name: 'issues', params: {} }) as ApiEnvelope)
+    expect(await screen.findAllByText('PJA-1')).not.toHaveLength(0)
+  })
+
   it('マイルストーンの一覧を取れなかったことは、続く課題の取得が終わっても伝え続ける', async () => {
     installBootstrap({ query: 'projects=100&view=summary' })
     install((call) => (call.name === 'releases' ? failure(503, '一時的な失敗') : summaryResponder()(call)))
@@ -845,6 +1044,36 @@ describe('サマリー', () => {
     expect(await screen.findByRole('button', { name: '見ているメンバー 2件選択' })).toBeDefined()
     expect(screen.getByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u })).toBeDefined()
     expect(callsTo('issues')).toHaveLength(fetched)
+  })
+
+  it('絞り込みを畳んだまま「ガントで開く」で取りに行かずに描けるガントへ移っても、絞り込みを表示へ戻す', async () => {
+    // キャッシュに当たると取得が終わるきっかけが来ない。届いたガントがスクロールできない
+    // 高さだと、畳まれたままページの切り替えも再読込も押せなくなる。
+    installBootstrap({ query: 'projects=100&members=10,20&view=summary' })
+    install(summaryResponder())
+    const user = userEvent.setup()
+    const openGantt = async () => {
+      await user.click(await screen.findByRole('button', { name: /^山田太郎 の次のマイルストーンの内訳を見る（/u }))
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'ガントで開く' }))
+      await screen.findByTestId('gantt-scroller')
+    }
+
+    render(<App />)
+    await openGantt()
+    await user.click(screen.getByRole('button', { name: 'サマリー' }))
+    const fetched = callsTo('issues').length
+
+    const summary = await screen.findByTestId('summary-scroller')
+    Object.defineProperty(summary, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(summary, 'clientHeight', { configurable: true, value: 500 })
+    const area = screen.getByRole('button', { name: '再読込' }).closest('[data-hidden]')
+    summary.scrollTop = 200
+    fireEvent.scroll(summary)
+    expect(area?.getAttribute('data-hidden')).toBe('true')
+
+    await openGantt()
+    expect(callsTo('issues')).toHaveLength(fetched)
+    expect(area?.getAttribute('data-hidden')).toBe('false')
   })
 
   it('カードの内訳の「ガントで開く」は、見ているメンバー全員とそのマイルストーンで絞る', async () => {

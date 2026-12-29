@@ -44,6 +44,7 @@ import { refreshIcons, resetIconCache } from './icons'
 import {
   createQueryClient,
   holidaysQuery,
+  INDICATED_FILTERS,
   ISSUES_FILTERS,
   issuesQuery,
   membersQuery,
@@ -209,7 +210,20 @@ function summaryTokensKeyOf(filter: ViewFilter): string {
  * 別のページのために取った一覧が前の結果として出てくることはない。
  */
 function useIssues(scope: string, request: IssuesQuery | null, enabled: boolean) {
-  return useQuery({ ...issuesQuery(scope, request), enabled, placeholderData: keepPreviousData })
+  const client = useQueryClient()
+  const result = useQuery({ ...issuesQuery(scope, request), enabled, placeholderData: keepPreviousData })
+  // 取得しなくなった（ページを切り替えた、プロジェクトを外した）ら、取得中の分を打ち切る。
+  // `enabled` を下ろしただけでは取得が続き、終わるまで帯と「更新中…」が出たまま再読込も押せない。
+  // その取得で 401 を受けても、表示していない一覧のエラーは拾わないため、ログイン画面へ戻すのが遅れる。
+  // 同じ条件をほかのページが取っていることがある（マイルストーンで絞ったガントとサマリーの
+  // マイルストーンの分など）。取得する observer が残っているクエリは打ち切らない（`inactive`）。
+  // `useQuery` が observer へ `enabled` を渡す effect より後に走るよう、この位置に置く。
+  useEffect(() => {
+    if (!enabled) {
+      void client.cancelQueries({ queryKey: issuesQuery(scope, request).queryKey, exact: true, type: 'inactive' })
+    }
+  }, [client, scope, request, enabled])
+  return result
 }
 
 /**
@@ -238,6 +252,10 @@ function useProjectMasters(scope: string, projectIds: number[], today: string, s
       masterErrors: []
     }
   }
+  // 一度取れた一覧の取り直しに失敗した場合、「取れなかった」の案内は次の取り直しの間も
+  // 出したままにする（上のエラー表示とは扱いを分ける）。消すと、前の一覧で「当たるマイルストーンが
+  // 無い」と条件の見直しを促してしまう。一度も取れていない一覧は、取り直しの間は取得前の扱いに
+  // 戻る（TanStack が error を外す）ので、`releasesSettled` が下りて読み込み中の扱いになる。
   const releasesFailure = releasesResult.error
   return {
     members: membersResult.data ?? NO_MEMBERS,
@@ -254,8 +272,18 @@ function useProjectMasters(scope: string, projectIds: number[], today: string, s
     releasesSettled: releasesResult.isError || (releasesResult.isSuccess && !releasesResult.isPlaceholderData),
     // マイルストーンの一覧を取れなかったことは、課題の取得とは別に伝え続ける。
     releasesError: releasesFailure && !isUnauthorized(releasesFailure) ? toMessage(releasesFailure) : null,
-    masterErrors: [membersResult.error, statusesResult.error, releasesFailure]
+    masterErrors: [shownError(membersResult), shownError(statusesResult), shownError(releasesResult)]
   }
+}
+
+/**
+ * 画面に出すエラー。取り直している間は出さない。
+ *
+ * 出したままにすると、同じ文言で再び失敗したときに表示も読み上げも変わらず、
+ * 失敗したことが伝わらない。取り直しの間は、前の結果か読み込み中の案内を出す。
+ */
+function shownError(result: { error: Error | null; isFetching: boolean }): Error | null {
+  return result.isFetching ? null : result.error
 }
 
 /** ページごとに取る課題の一覧の条件。null は取らない一覧。 */
@@ -287,13 +315,33 @@ function useIssuePage(scope: string, onSummary: boolean, requests: PageRequests,
   const milestone = use(onSummary, requests.milestone, milestoneResult)
   const period = use(onSummary, requests.period, periodResult)
   const shown = [gantt, milestone, period].filter((result) => result !== null)
+
+  // サマリーからガントへ移ってきたか。移った直後の前の結果は、最後にガントを開いたときのもので、
+  // 直前の条件の結果ではない（別の担当者やプロジェクトの課題でありうる）。いまの条件の結果が
+  // 届いたら下ろす。描画中に state を合わせるのは、effect で合わせると古い結果を 1 度描くため。
+  const [entered, setEntered] = useState({ onSummary, fromSummary: false })
+  if (entered.onSummary !== onSummary) {
+    setEntered({ onSummary, fromSummary: !onSummary })
+  } else if (entered.fromSummary && !ganttResult.isPlaceholderData) {
+    setEntered({ onSummary, fromSummary: false })
+  }
   /**
-   * 描ける結果がまだ無い（初めての条件を取っている途中や、リリースの一覧を待っている間）。
+   * 前の結果を出さずに、読み込み中と案内する一覧か。
    *
-   * 前の条件の結果を出し続けている間はこれに当たらない。取れなかった場合も、
-   * 空の結果とエラーを出すので当たらない。
+   * サマリーは前の条件の結果を出さない。前の一覧を新しい期間やマイルストーンで数え直すと、
+   * 実際より少ない数や 0 / 0 を本物の値のように見せてしまう。ガントは前の条件の結果を
+   * 出し続けるが、別のページから移ってきた直後のものは出さない。
    */
-  const awaiting = shown.some((result) => result.data === undefined && !result.isError)
+  const placeholderHidden = onSummary || entered.fromSummary
+  /**
+   * 描ける結果がまだ無い（初めての条件を取っている途中や、リリースの一覧を待っている間、
+   * 前の結果を出さない一覧を取っている間）。
+   *
+   * 取れなかった場合は、空の結果とエラーを出すので当たらない。
+   */
+  const awaiting = shown.some(
+    (result) => (result.data === undefined && !result.isError) || (placeholderHidden && result.isPlaceholderData)
+  )
   return {
     issues: gantt?.data?.issues ?? NO_ISSUES,
     milestoneIssues: milestone?.data?.issues ?? NO_ISSUES,
@@ -308,7 +356,7 @@ function useIssuePage(scope: string, onSummary: boolean, requests: PageRequests,
      * 中身が黙って入れ替わるため。
      */
     busy: awaiting || shown.some((result) => result.isFetching || result.isPlaceholderData),
-    errors: shown.map((result) => result.error)
+    errors: shown.map(shownError)
   }
 }
 
@@ -316,9 +364,8 @@ function useIssuePage(scope: string, onSummary: boolean, requests: PageRequests,
  * 画面に出すエラーの文言。401 はログイン画面へ戻すので出さない。
  * 同じ文言（複数の取得が同時に当たったレート制限など）は 1 つにまとめる。
  */
-function errorMessages(sessionError: string | null, errors: readonly (Error | null)[]): string[] {
-  const messages = errors.filter((error) => error !== null && !isUnauthorized(error)).map(toMessage)
-  return [...new Set([sessionError, ...messages])].filter((message) => message !== null)
+function errorMessages(errors: readonly (Error | null)[]): string[] {
+  return [...new Set(errors.filter((error) => error !== null && !isUnauthorized(error)).map(toMessage))]
 }
 
 /** 画面上部のページ切り替えの見出し。 */
@@ -337,18 +384,23 @@ function truncatedHint(view: ViewMode, inRelease: boolean): string {
   return inRelease ? 'マイルストーンやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
 }
 
-/** 何かを取りに行っている間だけ、操作ボタンの左に出す文言。 */
+/**
+ * 何かを取りに行っている間だけ、操作ボタンの左に出す文言。
+ *
+ * 要素は常に置いて中身だけを入れ替える。中身ごと差し込むと、ライブリージョンとして
+ * 読み上げない支援技術が多い。
+ */
 function FetchingLabel() {
-  return useIsFetching() > 0 ? <output className={styles.fetching}>更新中…</output> : null
+  return <output className={styles.fetching}>{useIsFetching(INDICATED_FILTERS) > 0 ? '更新中…' : ''}</output>
 }
 
 /**
  * 何かを取りに行っている間だけ、チャートの上端に重ねる帯。
  *
- * 支援技術へはチャートの `aria-busy` と「更新中…」の文言で伝えるので、帯そのものは飾りとして扱う。
+ * 支援技術へは「更新中…」の文言で伝えるので、帯そのものは飾りとして扱う。
  */
 function FetchingBar() {
-  return useIsFetching() > 0 ? (
+  return useIsFetching(INDICATED_FILTERS) > 0 ? (
     <div className={styles.progress} data-testid="fetch-progress" aria-hidden="true" />
   ) : null
 }
@@ -680,7 +732,7 @@ function CrossGantt() {
   // --- 取得状況 ---
 
   /** 何かを取りに行っている間は、表示を保ったまま進捗の帯と文言を出す。 */
-  const fetching = useIsFetching() > 0
+  const fetching = useIsFetching(INDICATED_FILTERS) > 0
   const issuesFetching = useIsFetching(ISSUES_FILTERS) > 0
 
   // 畳んだ絞り込みを戻すきっかけはスクロールだけなので、課題を取り終えたら表示へ戻す。
@@ -694,14 +746,14 @@ function CrossGantt() {
 
   // 失敗は取得ごとに持ち、その取得が次に成功すれば消える。取り直しに失敗しても、
   // 前に取れた結果はそのまま出し続ける（エラーと並べて出す）。
-  const queryErrors = [projectsResult.error, ...masterErrors, ...page.errors]
+  const queryErrors = [shownError(projectsResult), ...masterErrors, ...page.errors]
   const unauthorized = queryErrors.find(isUnauthorized)
   useEffect(() => {
     if (unauthorized) {
       handleAuthFailure(unauthorized.message)
     }
   }, [unauthorized, handleAuthFailure])
-  const messages = errorMessages(sessionError, queryErrors)
+  const messages = errorMessages(queryErrors)
 
   // リリースで絞るときは期間を持たないため、リリースの課題がすべて入る範囲を描く。
   // 「次回」が決まる前や当たるリリースが無いときも、今日を含む範囲になる。
@@ -774,6 +826,9 @@ function CrossGantt() {
       // ガントは子課題のある親課題も行に出すため、内訳より行が多く出ることがある。期間ではさらに、
       // 開始日だけの課題（ガントは今日まで伸ばす）のぶんも増える。
       const sameAsBreakdown = { ...base, statusNames: [], keyword: '', includeClosed: true }
+      // 絞り込みが畳まれたままでも押せる、チャートの中からの移動である。条件がキャッシュに
+      // 当たると取りに行かずに描くため、取り終えたときに戻すきっかけが来ない。ここで戻す。
+      showFilter()
       if (scope === 'release') {
         setDebouncedKeyword('')
         patchFilter({
@@ -787,7 +842,7 @@ function CrossGantt() {
         patchFilter(base)
       }
     },
-    [patchFilter, membersKey, summaryTokensKey, summaryPeriod]
+    [patchFilter, membersKey, summaryTokensKey, summaryPeriod, showFilter]
   )
 
   // サマリーで見ているメンバー。名前は一覧が届く前は ID で代える。
@@ -801,7 +856,16 @@ function CrossGantt() {
   }
 
   if (!viewer) {
-    return <LoginPanel initialSpace={loadLastSpace()} onSubmit={handleLogin} submitting={loggingIn} error={authError} />
+    // セッションの確認そのものに失敗したとき（レート制限など）も、理由を出さずにログインを促すと、
+    // ログイン済みの人が原因を知る手立てが無い。
+    return (
+      <LoginPanel
+        initialSpace={loadLastSpace()}
+        onSubmit={handleLogin}
+        submitting={loggingIn}
+        error={authError ?? sessionError}
+      />
+    )
   }
 
   return (
@@ -881,15 +945,23 @@ function CrossGantt() {
       ) : null}
 
       {/*
-       * 取得中も表示中の内容はそのまま見せ、操作も止めない。新しい結果が届いた時点で
-       * 差し替える。取得中であることは上端の帯で示し、条件を変えた直後に
-       * 「何も起きていない」ように見えるのを防ぐ。
+       * 取得中も表示中の内容はそのまま見せ、スクロールと絞り込みも止めない（止めるのは
+       * 再読込ボタンと、サマリーの欄とカードだけ）。新しい結果が届いた時点で差し替える。
+       * 取得中であることは上端の帯で示し、条件を変えた直後に「何も起きていない」ように
+       * 見えるのを防ぐ。aria-busy は付けない。支援技術によっては付いている間の中身を
+       * 読ませなくなり、取得中も読めて操作できるという方針と食い違う。取得中は「更新中…」で伝える。
        */}
-      <div className={styles.chart} aria-busy={fetching}>
+      <div className={styles.chart}>
         <FetchingBar />
         {filter.projectIds.length === 0 ? (
           <div className={styles.empty}>
             <p>プロジェクトを 1 つ以上選択してください。</p>
+          </div>
+        ) : awaitingIssues ? (
+          // 空のガントは「表示できる課題がありません」と出して条件の見直しを促し、
+          // 空のサマリーは 0 件の進み具合を本物の値のように見せてしまう。
+          <div className={styles.empty}>
+            <p>課題を読み込んでいます…</p>
           </div>
         ) : filter.view === 'summary' ? (
           <ProgressSummary
@@ -898,7 +970,9 @@ function CrossGantt() {
             releaseDates={summaryReleaseDates}
             nextRelease={summaryTokensKey === NEXT_RELEASE}
             period={summaryPeriod}
-            loading={page.busy}
+            // リリースの一覧を待っている間は「次回」が決まっていないだけなので、
+            // 期間の一覧がキャッシュから出ていても「マイルストーンが無い」とは言わない。
+            loading={page.busy || releasePending}
             today={today}
             releaseMilestones={releaseMilestones}
             members={watchedMembers}
@@ -910,11 +984,6 @@ function CrossGantt() {
             zoom={filter.zoom}
             loadHolidays={getHolidays}
           />
-        ) : awaitingIssues ? (
-          // 空のガントを描くと「表示できる課題がありません」と出て、条件の見直しを促してしまう。
-          <div className={styles.empty}>
-            <p>課題を読み込んでいます…</p>
-          </div>
         ) : (
           <GanttChart
             issues={issues}
@@ -927,6 +996,7 @@ function CrossGantt() {
             releaseMilestones={releaseMilestones}
             releaseMarks={releaseMarks}
             releasesFailed={releasesError !== null}
+            loading={page.busy}
           />
         )}
       </div>

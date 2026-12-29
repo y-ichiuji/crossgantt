@@ -61,6 +61,13 @@ type Props = {
   releasesFailed?: boolean
   /** 描いたときに、今日の少し手前まで横にスクロールしておくか。範囲が今日を含まなければ何もしない。 */
   scrollToToday?: boolean
+  /**
+   * 渡している課題が、いまの条件で取り終えたものでないか（取得中か、前の条件の結果）。
+   *
+   * 前の条件の結果を新しい期間やマイルストーンで絞ると 0 件になることがある。そのときに
+   * 「課題がありません」と条件の見直しを促さず、読み込み中と案内する。
+   */
+  loading?: boolean
 }
 
 /** 行の高さ（px）。CSS 側の値と合わせること。 */
@@ -81,7 +88,8 @@ export function GanttChart({
   releaseMilestones = NO_MILESTONES,
   releaseMarks = NO_MARKS,
   releasesFailed = false,
-  scrollToToday = false
+  scrollToToday = false,
+  loading = false
 }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
@@ -166,6 +174,13 @@ export function GanttChart({
   const hideTooltip = () => setTooltip(null)
 
   if (dated.length === 0 && undated.length === 0) {
+    if (loading) {
+      return (
+        <div className={styles.empty}>
+          <p>課題を読み込んでいます…</p>
+        </div>
+      )
+    }
     return (
       <EmptyState
         releaseMode={releaseMode}

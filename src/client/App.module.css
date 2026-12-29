@@ -97,6 +97,7 @@
 
 .pages {
   display: flex;
+  flex-shrink: 0;
   gap: 2px;
 }
 
@@ -122,8 +123,11 @@
 
 /* 絞り込みとは役割が違うため、右端へ寄せて区切る。 */
 .actions {
+  --actions-gap: 6px;
+
   display: flex;
-  gap: 6px;
+  min-width: 0;
+  gap: var(--actions-gap);
 }
 
 .error {
@@ -160,12 +164,28 @@
   flex-direction: column;
 }
 
-/* 取得中であることの文言。操作ボタンの左に添える。 */
+/*
+ * 取得中であることの文言。操作ボタンの左に添える。
+ *
+ * 狭い幅では、文言が出るたびにページの切り替えが押し出されて段がずれる。
+ * 幅が足りないときはこの文言だけを縮めて隠し、目で見る印はチャート上端の帯に任せる。
+ * （幅で切り替える `@media` は使わない。stylelint が求める範囲の書き方は、大なり記号で書いても
+ * ビルドで小なり記号の向きに直され、`max-width` は stylelint の範囲の書き方の規則が通さない。）
+ *
+ * 文言が空の間も flex の子として残るため、ボタンとの間隔ぶんを詰める。
+ */
 .fetching {
   align-self: center;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: 12px;
   white-space: nowrap;
+  text-overflow: clip;
+}
+
+.fetching:empty {
+  margin-right: calc(-1 * var(--actions-gap));
 }
 
 /*
@@ -206,11 +226,13 @@
   }
 }
 
-/* 動きを減らす設定では流さず、帯を薄く敷くだけにする。 */
+/*
+ * 動きを減らす設定では流さず、帯を端から端まで敷くだけにする。
+ * 薄めると背景との差が小さくなり、取得中の印として見落とされる。
+ */
 @media (prefers-reduced-motion: reduce) {
   .progress::before {
     width: 100%;
-    opacity: 0.5;
     animation: none;
   }
 }
