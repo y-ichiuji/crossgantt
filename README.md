@@ -414,8 +414,8 @@ oxlint 本体に無い検査は、外部の ESLint プラグインを `jsPlugins
 Claude Code のフック（`scripts/format-and-lint-hook.mjs`）は、編集されたファイルの拡張子を見て
 上の表と同じツールを走らせます。整形は oxfmt が扱える拡張子に対して常に適用し、lint が
 問題を報告した場合は exit 2 でエージェントに差し戻します。cspell は拡張子を問わず全ファイルに、
-actionlint は `.github/workflows` 配下のワークフローに当たります。`pnpm verify` で落ちる変更に
-その場で気付けるようにするための仕組みです。
+actionlint は `.github/workflows` 配下のワークフローに当たります。編集したファイルについて、
+`pnpm verify` で落ちる変更にその場で気付けるようにするための仕組みです。
 
 シェルスクリプトは意図的に置いていません。`.sh` を 1 つ残すと、そのためだけに
 shellcheck（インストール時にバイナリを取得する）を足すことになるため、フックも Node で
@@ -426,6 +426,9 @@ shellcheck（インストール時にバイナリを取得する）を足すこ�
 > `.oxlintrc.json` の `options.typeAware` / `options.typeCheck` で有効にしているため、`pnpm lint`
 > にもフックにも型チェックが含まれ、`tsc --noEmit` は別に走らせていません。フックでは編集した
 > ファイルの型エラーだけが報告されるため、他のファイルへの影響は `pnpm lint` で確認します。
+> `typescript` パッケージは、エディタが参照する TypeScript と、他のパッケージの peer dependency
+> として devDependencies に残しています。エディタと lint で判定が食い違わないよう、tsrs と
+> 同じマイナーバージョンにそろえ、Renovate でも同じ組で上げます。
 
 ## ライセンス
 

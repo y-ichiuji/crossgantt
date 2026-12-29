@@ -631,7 +631,7 @@ checkout する SHA は `workflow_run` のイベントから取るため、gate 
 
 テストは実装ファイルと同じディレクトリに `*.test.ts(x)` として置いています。対象は日付演算・ガント描画ロジック・URL 変換・スペース検証・認可 URL と state の組み立てと分解・OAuth（トークン交換 / 更新）・セッションと nonce の保存・キャッシュ（分割保存を含む）・Backlog クライアント（まとめ投げ・リトライ・トークンの masking）・課題取得のクエリ組み立て・API のガードとトークン自動更新・認可コールバック・各 React コンポーネントの操作・アプリ全体の統合テストです。Apps Script のサービスは `src/server/gas/` に閉じてあるため、テストではインメモリの実装を差し込むだけで済みます。Backlog の実データを叩くテストは含めていません。
 
-型情報を使う lint ルールと型チェックは、oxlint の type-aware のバックエンドである tsrs（TypeScript 7 の Rust 移植）が 1 回の解析でまとめて行います。`.oxlintrc.json` の `options.typeAware` / `options.typeCheck` で有効にしているため、`tsc --noEmit` を別に走らせる必要はありません。型エラーは lint の対象になったファイルのぶんだけ報告されますが、`pnpm lint` は `tsconfig.json` の対象をすべて lint するため、検査の範囲は `tsc --noEmit` と変わりません。
+型情報を使う lint ルールと型チェックは、oxlint の type-aware のバックエンドである tsrs（TypeScript 7 の Rust 移植）が 1 回の解析でまとめて行います。`.oxlintrc.json` の `options.typeAware` / `options.typeCheck` で有効にしているため、`tsc --noEmit` を別に走らせる必要はありません。型エラーは lint の対象になったファイルのぶんだけ報告されます。今の構成では lint の対象が `tsconfig.json` の対象をすべて含むため、検査の範囲は `tsc --noEmit` と変わりませんが、`.oxlintrc.json` の `ignorePatterns` で外したファイルは型チェックからも外れます。
 
 整形は oxfmt に一本化しています。oxfmt は TypeScript / JavaScript のほか CSS・Markdown・JSON・YAML も扱うため、リポジトリ内の全ファイルが 1 つの整形ツールで揃います。lint はそれぞれ専用のものを使い、CSS は stylelint（CSS Modules の `composes` と lowerCamelCase のクラス名を許可）、Markdown は markdownlint-cli2（体裁は oxfmt に任せ、行長などのルールは無効）で検査します。
 
