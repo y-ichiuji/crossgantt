@@ -228,8 +228,8 @@ importers:
         specifier: 6.2.5
         version: 6.2.5
       happy-dom:
-        specifier: 20.13.2
-        version: 20.13.2
+        specifier: 21.0.4
+        version: 21.0.4
       markdownlint-cli2:
         specifier: 0.23.2
         version: 0.23.2(supports-color@10.2.2)
@@ -256,7 +256,7 @@ importers:
         version: 8.2.6(@types/node@26.4.1)(esbuild@0.28.2)(yaml@2.9.0)
       vitest:
         specifier: 4.1.11
-        version: 4.1.11(@types/node@26.4.1)(happy-dom@20.13.2)(vite@8.2.6(@types/node@26.4.1)(esbuild@0.28.2)(yaml@2.9.0))
+        version: 4.1.11(@types/node@26.4.1)(happy-dom@21.0.4)(vite@8.2.6(@types/node@26.4.1)(esbuild@0.28.2)(yaml@2.9.0))
 
 packages:
 
@@ -2533,8 +2533,8 @@ packages:
     resolution: {integrity: sha512-+CqsMbHPiSTdtSO14O51eMNlrp9N79gmeqmXeouJOhfucAedHw9noVe/n5uJk3tbKE6a+6ZCQg3RPhVhHByAIw==}
     engines: {node: '>=18'}
 
-  happy-dom@20.13.2:
-    resolution: {integrity: sha512-VC9HoEaT3Jf3K/1g/GjMYGAZCCg+ULgGVcXJlAeSzdTj8mIoPJRp14KVclP5gpUcF/kauuaVB2ri2/WxXbl4vg==}
+  happy-dom@21.0.4:
+    resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
     engines: {node: '>=20.0.0'}
 
   has-flag@4.0.0:
@@ -6022,7 +6022,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  happy-dom@20.13.2:
+  happy-dom@21.0.4:
     dependencies:
       '@types/node': 26.4.1
       '@types/whatwg-mimetype': 3.0.2
@@ -7314,7 +7314,7 @@ snapshots:
       fsevents: 2.3.3
       yaml: 2.9.0
 
-  vitest@4.1.11(@types/node@26.4.1)(happy-dom@20.13.2)(vite@8.2.6(@types/node@26.4.1)(esbuild@0.28.2)(yaml@2.9.0)):
+  vitest@4.1.11(@types/node@26.4.1)(happy-dom@21.0.4)(vite@8.2.6(@types/node@26.4.1)(esbuild@0.28.2)(yaml@2.9.0)):
     dependencies:
       '@vitest/expect': 4.1.11
       '@vitest/mocker': 4.1.11(vite@8.2.6(@types/node@26.4.1)(esbuild@0.28.2)(yaml@2.9.0))
@@ -7338,7 +7338,7 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 26.4.1
-      happy-dom: 20.13.2
+      happy-dom: 21.0.4
     transitivePeerDependencies:
       - msw
 
