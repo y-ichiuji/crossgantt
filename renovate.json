@@ -1,8 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "依存はすべて完全固定する。ただし engines は対応する Node の範囲を表すため固定しない（:pinAllExceptPeerDependencies が engines を除外する）。rangeStrategy を全体で pin にすると「>=22」が最新版の完全一致へ書き換えられる",
   "extends": [
     "config:recommended",
     ":semanticCommitTypeAll(chore)",
+    ":pinAllExceptPeerDependencies",
     "helpers:pinGitHubActionDigests",
     "security:openssf-scorecard"
   ],
@@ -11,7 +13,6 @@
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
   "schedule": ["* 0-6 * * 1"],
-  "rangeStrategy": "pin",
   "commitMessageAction": "更新",
   "postUpdateOptions": ["pnpmDedupe"],
   "lockFileMaintenance": {
@@ -22,13 +23,14 @@
     "enabled": true,
     "labels": ["security"],
     "schedule": ["at any time"],
-    "prPriority": 10,
     "prCreation": "immediate",
     "minimumReleaseAge": null,
     "automerge": false
   },
   "osvVulnerabilityAlerts": true,
-  "dependencyDashboardOSVVulnerabilitySummary": "unresolved",
+  "dependencyDashboard": {
+    "osvVulnerabilitySummary": "unresolved"
+  },
   "minimumReleaseAge": "7 days",
   "packageRules": [
     {
@@ -51,9 +53,9 @@
       "matchPackageNames": ["@google/clasp", "@types/google-apps-script"]
     },
     {
-      "description": "oxc ツールチェーンはまとめて上げる",
+      "description": "oxc ツールチェーンはまとめて上げる。typescript も同じ組に入れるのは、エディタが使う TypeScript と、lint で型チェックする tsrs の版をそろえるため",
       "groupName": "oxc",
-      "matchPackageNames": ["oxlint", "oxfmt", "oxlint-tsgolint"]
+      "matchPackageNames": ["oxlint", "oxfmt", "tsrs", "typescript"]
     },
     {
       "description": "Vitest 関連はまとめて上げる",

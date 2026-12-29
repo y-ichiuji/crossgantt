@@ -11,14 +11,13 @@
     "smoke": "node scripts/smoke.mjs",
     "push": "pnpm run build && clasp push --force",
     "deploy": "pnpm run build && node scripts/deploy-gas.mjs",
-    "lint": "oxlint --type-aware --deny-warnings",
-    "lint:fix": "oxlint --type-aware --fix",
+    "lint": "oxlint --deny-warnings",
+    "lint:fix": "oxlint --fix",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "verify": "pnpm run format:check && pnpm run lint && pnpm run lint:css && pnpm run lint:md && pnpm run lint:actions && pnpm run spellcheck && pnpm run typecheck && pnpm run test && pnpm run build && pnpm run smoke",
+    "verify": "pnpm run format:check && pnpm run lint && pnpm run lint:css && pnpm run lint:md && pnpm run lint:actions && pnpm run spellcheck && pnpm run test && pnpm run build && pnpm run smoke",
     "lint:actions": "node scripts/actionlint.mjs",
     "lint:css": "stylelint \"**/*.css\"",
     "lint:css:fix": "stylelint --fix \"**/*.css\"",
@@ -51,19 +50,19 @@
     "eslint-plugin-sonarjs": "4.2.0",
     "eslint-plugin-testing-library": "7.16.2",
     "fake-indexeddb": "6.2.5",
-    "happy-dom": "20.13.2",
+    "happy-dom": "21.0.4",
     "markdownlint-cli2": "0.23.2",
     "oxfmt": "0.66.0",
-    "oxlint": "1.81.0",
-    "oxlint-tsgolint": "7.0.2001",
+    "oxlint": "1.99.0",
     "stylelint": "17.15.0",
     "stylelint-config-standard": "40.0.0",
-    "typescript": "7.0.2",
-    "vite": "8.2.0",
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2",
+    "vite": "8.2.6",
     "vitest": "4.1.11"
   },
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@12.3.0+sha512.d7bd39a488131de200aeec1dbc9ca58b890437f09b1f925b1bf820fdc463df01a329e3699c3d8a7bb186d5cf3f75cb68ce820c69d6b2c983525bc0821de4c529"
+  "packageManager": "pnpm@12.10.0+sha512.122a7b6ddf9d40268bc0db1a9780899b95e4fa8badfca7bd450615ad8cf7c2659f5f569c20ed7c53886bc7b08d0d50a54f4ad50706847f5682ec6c5048416539"
 }
