@@ -53,9 +53,9 @@
       "matchPackageNames": ["@google/clasp", "@types/google-apps-script"]
     },
     {
-      "description": "oxc ツールチェーンはまとめて上げる",
+      "description": "oxc ツールチェーンはまとめて上げる。typescript も同じ組に入れるのは、エディタが使う TypeScript と、lint で型チェックする tsrs の版をそろえるため",
       "groupName": "oxc",
-      "matchPackageNames": ["oxlint", "oxfmt", "oxlint-tsgolint"]
+      "matchPackageNames": ["oxlint", "oxfmt", "tsrs", "typescript"]
     },
     {
       "description": "Vitest 関連はまとめて上げる",

@@ -24,7 +24,7 @@ export default defineConfig({
       input: 'src/client/index.tsx',
       output: {
         format: 'iife',
-        inlineDynamicImports: true,
+        codeSplitting: false,
         entryFileNames: 'app.js',
         assetFileNames: 'app.[ext]'
       }

@@ -143,7 +143,7 @@ pnpm dev           # http://localhost:5173
 | `pnpm smoke`        | `gas-dist/` が push できる形かを検査                             |
 | `pnpm push`         | ビルドして `clasp push`（デプロイは更新しない）                  |
 | `pnpm deploy`       | ビルドして push し、デプロイを更新（`GAS_DEPLOYMENT_ID` が必要） |
-| `pnpm lint`         | oxlint（type-aware ルール込み）                                  |
+| `pnpm lint`         | oxlint（type-aware ルールと型チェック込み）                      |
 | `pnpm lint:fix`     | oxlint の自動修正                                                |
 | `pnpm lint:css`     | stylelint による CSS の検査                                      |
 | `pnpm lint:css:fix` | stylelint の自動修正                                             |
@@ -153,7 +153,6 @@ pnpm dev           # http://localhost:5173
 | `pnpm spellcheck`   | cspell によるスペルチェック                                      |
 | `pnpm format`       | oxfmt による整形                                                 |
 | `pnpm format:check` | 整形されているかの確認                                           |
-| `pnpm typecheck`    | `tsc --noEmit`                                                   |
 | `pnpm test`         | Vitest                                                           |
 | `pnpm verify`       | 上記の検証をビルドと `smoke` まで含めてまとめて実行              |
 
@@ -294,11 +293,11 @@ Backlog のレート制限は区分ごとに 1 分あたりの回数で効く。
 
 GitHub Actions で次を回しています。
 
-| ワークフロー | 契機                                      | 内容                                                                                                                       |
-| ------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `ci.yml`     | `main` への push、すべての PR             | 整形の確認 → lint（TS / CSS / Markdown / Actions）→ スペルチェック → 型チェック → テスト、別ジョブでビルドとスモークテスト |
-| `deploy.yml` | **CI と CodeQL が `main` で成功したあと** | ビルドと成果物の検査を行い、clasp で Apps Script へ push してデプロイを更新                                                |
-| `codeql.yml` | `main` への push、すべての PR、毎週       | CodeQL によるコードの脆弱性スキャン                                                                                        |
+| ワークフロー | 契機                                      | 内容                                                                                                                              |
+| ------------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `ci.yml`     | `main` への push、すべての PR             | 整形の確認 → lint と型チェック（TS）→ lint（CSS / Markdown / Actions）→ スペルチェック → テスト、別ジョブでビルドとスモークテスト |
+| `deploy.yml` | **CI と CodeQL が `main` で成功したあと** | ビルドと成果物の検査を行い、clasp で Apps Script へ push してデプロイを更新                                                       |
+| `codeql.yml` | `main` への push、すべての PR、毎週       | CodeQL によるコードの脆弱性スキャン                                                                                               |
 
 すべての action はタグではなくコミットハッシュで固定しています（Renovate がハッシュごと更新します）。
 
@@ -383,13 +382,13 @@ oxfmt が扱うため、整形ツールはこれ 1 つです。テストは Vite
 
 lint は対象ごとに使い分けています。
 
-| 対象                    | ツール                                 |
-| ----------------------- | -------------------------------------- |
-| TypeScript / JavaScript | oxlint（type-aware ルールを有効化）    |
-| CSS                     | stylelint（stylelint-config-standard） |
-| Markdown                | markdownlint-cli2                      |
-| GitHub Actions          | actionlint                             |
-| 全ファイルのスペル      | cspell                                 |
+| 対象                    | ツール                                  |
+| ----------------------- | --------------------------------------- |
+| TypeScript / JavaScript | oxlint（type-aware ルールと型チェック） |
+| CSS                     | stylelint（stylelint-config-standard）  |
+| Markdown                | markdownlint-cli2                       |
+| GitHub Actions          | actionlint                              |
+| 全ファイルのスペル      | cspell                                  |
 
 oxlint は `correctness` / `suspicious` / `pedantic` をエラー、`perf` を警告として有効にし、
 `typescript` / `unicorn` / `oxc` / `import` / `promise` / `react` / `jsx-a11y` / `vitest` /
@@ -415,15 +414,21 @@ oxlint 本体に無い検査は、外部の ESLint プラグインを `jsPlugins
 Claude Code のフック（`scripts/format-and-lint-hook.mjs`）は、編集されたファイルの拡張子を見て
 上の表と同じツールを走らせます。整形は oxfmt が扱える拡張子に対して常に適用し、lint が
 問題を報告した場合は exit 2 でエージェントに差し戻します。cspell は拡張子を問わず全ファイルに、
-actionlint は `.github/workflows` 配下のワークフローに当たります。`pnpm verify` で落ちる変更に
-その場で気付けるようにするための仕組みです。
+actionlint は `.github/workflows` 配下のワークフローに当たります。編集したファイルについて、
+`pnpm verify` で落ちる変更にその場で気付けるようにするための仕組みです。
 
 シェルスクリプトは意図的に置いていません。`.sh` を 1 つ残すと、そのためだけに
 shellcheck（インストール時にバイナリを取得する）を足すことになるため、フックも Node で
 書いています。
 
-> `oxlint --type-aware` は型情報を使う lint ルールを実行するもので、型エラー自体は検出しません。
-> そのため型検査は `tsc --noEmit`（`pnpm typecheck`）で別途行っています。
+> 型情報を使う lint ルールと型チェックは、oxlint の type-aware のバックエンドである
+> [tsrs](https://github.com/oxc-project/tsrs)（TypeScript 7 の Rust 移植）が 1 回の解析でまとめて行います。
+> `.oxlintrc.json` の `options.typeAware` / `options.typeCheck` で有効にしているため、`pnpm lint`
+> にもフックにも型チェックが含まれ、`tsc --noEmit` は別に走らせていません。フックでは編集した
+> ファイルの型エラーだけが報告されるため、他のファイルへの影響は `pnpm lint` で確認します。
+> `typescript` パッケージは、エディタが参照する TypeScript と、他のパッケージの peer dependency
+> として devDependencies に残しています。エディタと lint で判定が食い違わないよう、tsrs と
+> 同じマイナーバージョンにそろえ、Renovate でも同じ組で上げます。
 
 ## ライセンス
 

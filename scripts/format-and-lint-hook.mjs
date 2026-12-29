@@ -4,7 +4,8 @@
  * 標準入力でフックのイベント JSON を受け取り、`tool_input.file_path` を取り出す。
  * 整形は常に適用し、lint エラーが残っている場合は exit 2 で Claude に差し戻す。
  * 実行するコマンドは `pnpm run verify` と揃えてあり、フックを通ったファイルは
- * CI でも同じ検査を通る。
+ * そのファイル自身については CI でも同じ検査を通る。編集で他のファイルに生じた
+ * 型エラーまでは見ないため、それは `pnpm lint` で確認する。
  *
  * シェルスクリプトではなく Node で書いているのは、このリポジトリの全ファイルを
  * oxfmt / oxlint の対象に収めるため。`.sh` を 1 つ残すと、そのためだけに
@@ -71,9 +72,12 @@ const GITHUB_WORKFLOW_DIR = '.github/workflows'
 /** @type {Linter[]} */
 const LINTERS = [
   {
+    // type-aware ルールと型チェックは .oxlintrc.json の options で有効にしてある。
+    // 型エラーは渡したファイルのぶんだけ報告されるため、編集で壊れた別ファイルは
+    // pnpm lint（全ファイルが対象）で検出する。
     appliesTo: (file) => hasExtension(file, ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']),
     command: 'oxlint',
-    args: (file) => ['--type-aware', file]
+    args: (file) => [file]
   },
   {
     appliesTo: (file) => hasExtension(file, ['.css']),

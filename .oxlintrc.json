@@ -1,5 +1,12 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // 型情報を使うルールと型チェックを、tsrs による 1 回の解析でまとめて行う。
+  // CLI のフラグではなくここに置くのは、pnpm lint・Claude Code のフック・
+  // エディタ拡張のどこから呼ばれても同じ検査になるようにするため。
+  "options": {
+    "typeAware": true,
+    "typeCheck": true
+  },
   "plugins": [
     "eslint",
     "typescript",
@@ -23,6 +30,7 @@
     "browser": true,
     "es2024": true
   },
+  // ここで外したファイルは型チェックの対象からも外れる（tsc --noEmit は別に走らせていない）。
   "ignorePatterns": ["dist/**", "gas-dist/**"],
   // 外部の ESLint プラグイン。oxlint では alpha 扱いの機能だが、
   // 本体に無い検査（React Compiler のルール、CSS Modules のクラス名、
