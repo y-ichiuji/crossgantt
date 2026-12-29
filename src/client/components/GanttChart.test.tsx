@@ -28,12 +28,7 @@ const HOLIDAYS: Holiday[] = [
   { dateKey: '2026-09-23', name: '秋分の日' }
 ]
 
-function setup(
-  issues: GanttIssue[],
-  filter: Partial<ViewFilter> = {},
-  holidays: Holiday[] = HOLIDAYS,
-  loading = false
-) {
+function setup(issues: GanttIssue[], filter: Partial<ViewFilter> = {}, holidays: Holiday[] = HOLIDAYS) {
   render(
     <GanttChart
       issues={issues}
@@ -41,7 +36,6 @@ function setup(
       today={TODAY}
       projectNames={{ 100: 'PJA プロジェクトA', 200: 'PJB プロジェクトB' }}
       holidays={holidays}
-      loading={loading}
     />
   )
   return { user: userEvent.setup() }
@@ -399,7 +393,6 @@ describe('目盛りと今日の列', () => {
         today={TODAY}
         projectNames={{ 100: 'PJA プロジェクトA' }}
         holidays={[]}
-        loading={false}
         scrollToToday
       />
     )
@@ -410,20 +403,6 @@ describe('目盛りと今日の列', () => {
   it('指定しなければ、左端から描く', () => {
     setup([makeIssue()], { zoom: 'day' })
     expect(screen.getByTestId('gantt-scroller').scrollLeft).toBe(0)
-  })
-})
-
-describe('読み込み中', () => {
-  it('スクロールを止める印を付ける', () => {
-    setup([makeIssue()], {}, HOLIDAYS, true)
-    const scroller = document.querySelector('[data-testid="gantt-scroller"]')
-    expect(scroller?.getAttribute('data-loading')).toBe('true')
-  })
-
-  it('読み込みが終われば印を外す', () => {
-    setup([makeIssue()])
-    const scroller = document.querySelector('[data-testid="gantt-scroller"]')
-    expect(scroller?.getAttribute('data-loading')).toBe('false')
   })
 })
 
@@ -547,7 +526,6 @@ describe('リリースで絞り込んでいるとき', () => {
         today={TODAY}
         projectNames={{ 100: 'PJA プロジェクトA' }}
         holidays={holidays}
-        loading={false}
         releaseDates={[RELEASE]}
         releaseMilestones={{ [RELEASE]: 'PJA v1.0' }}
         releaseMarks={[

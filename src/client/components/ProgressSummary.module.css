@@ -82,8 +82,13 @@
   cursor: pointer;
 }
 
-.cardButton:hover {
+.cardButton:hover:not([aria-disabled='true']) {
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* 取得中は押しても開かない。押せる形のままに見せると、壊れていると受け取られる（欄も同じ）。 */
+.cardButton[aria-disabled='true'] {
+  cursor: progress;
 }
 
 .cardTop {
@@ -279,7 +284,11 @@
 }
 
 /* 行のホバーと同じ背景では見分けられないため、枠で押せる欄を示す。 */
-.cellButton:hover {
+.cellButton:hover:not([aria-disabled='true']) {
   box-shadow: inset 0 0 0 1px var(--accent);
   color: var(--accent);
+}
+
+.cellButton[aria-disabled='true'] {
+  cursor: progress;
 }

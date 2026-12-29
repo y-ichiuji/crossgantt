@@ -97,6 +97,7 @@
 
 .pages {
   display: flex;
+  flex-shrink: 0;
   gap: 2px;
 }
 
@@ -122,8 +123,11 @@
 
 /* 絞り込みとは役割が違うため、右端へ寄せて区切る。 */
 .actions {
+  --actions-gap: 6px;
+
   display: flex;
-  gap: 6px;
+  min-width: 0;
+  gap: var(--actions-gap);
 }
 
 .error {
@@ -145,7 +149,7 @@
 }
 
 /*
- * チャート領域。取得中はここに覆いをかけるため、重ね合わせの基準にする。
+ * チャート領域。取得中は上端に進捗の帯を重ねるため、重ね合わせの基準にする。
  *
  * 絞り込みや案内を置いた残りをすべて受け取る。高さを固定値で見積もると、
  * 絞り込みが折り返して 2 段になったときに合わなくなり、ページがはみ出す。
@@ -160,53 +164,75 @@
   flex-direction: column;
 }
 
-.loadingOverlay {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-lg);
-  /* 下の内容がうっすら見える程度に覆い、古い表示だと分かるようにする。 */
-  background: rgba(255, 255, 255, 0.72);
-}
-
-@media (prefers-color-scheme: dark) {
-  .loadingOverlay {
-    background: rgba(20, 24, 31, 0.72);
-  }
-}
-
-.loadingBadge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
+/*
+ * 取得中であることの文言。操作ボタンの左に添える。
+ *
+ * 狭い幅では、文言が出るたびにページの切り替えが押し出されて段がずれる。
+ * 幅が足りないときはこの文言だけを縮めて隠し、目で見る印はチャート上端の帯に任せる。
+ * （幅で切り替える `@media` は使わない。stylelint が求める範囲の書き方は、大なり記号で書いても
+ * ビルドで小なり記号の向きに直され、`max-width` は stylelint の範囲の書き方の規則が通さない。）
+ *
+ * 文言が空の間も flex の子として残るため、ボタンとの間隔ぶんを詰める。
+ */
+.fetching {
+  align-self: center;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: clip;
 }
 
-.spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+.fetching:empty {
+  margin-right: calc(-1 * var(--actions-gap));
 }
 
-@keyframes spin {
+/*
+ * 取得中にチャートの上端へ重ねる細い帯。
+ *
+ * 取得の間も表示中の内容は見られて操作もできるので、覆いはかけない。ただし
+ * 条件を変えた直後に「何も起きていない」ように見えないよう、動きのある印を出す。
+ * 絞り込みの枠はスクロールで畳まれるため、文言だけでは見えなくなることがある。
+ * クリックはその下の行へ通す。
+ */
+.progress {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 10;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.progress::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+
   to {
-    transform: rotate(360deg);
+    transform: translateX(250%);
   }
 }
 
-/* 動きを減らす設定では回転させない。位置が分かれば役目は果たせる。 */
+/*
+ * 動きを減らす設定では流さず、帯を端から端まで敷くだけにする。
+ * 薄めると背景との差が小さくなり、取得中の印として見落とされる。
+ */
 @media (prefers-reduced-motion: reduce) {
-  .spinner {
+  .progress::before {
+    width: 100%;
     animation: none;
   }
 }

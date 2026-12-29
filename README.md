@@ -369,7 +369,8 @@ GitHub Flow に沿っています。
 
 React 19 + Vite + Google Apps Script（Web アプリ）。サーバー側は Apps Script の
 `UrlFetchApp` / `CacheService` / `PropertiesService` / `LockService` の上に組んでおり、
-外部ライブラリには依存していません。ガントチャートは flex 行 + 絶対配置バーで
+外部ライブラリには依存していません。クライアントは取得結果のキャッシュと取得状態の管理に
+TanStack Query を使います。ガントチャートは flex 行 + 絶対配置バーで
 自前実装しており、外部のガントライブラリにも依存していません。
 
 Apps Script には `fetch` も `Promise` を待つ手段も無いため、サーバー側は最初から
@@ -399,14 +400,15 @@ oxlint は `correctness` / `suspicious` / `pedantic` をエラー、`perf` を�
 
 oxlint 本体に無い検査は、外部の ESLint プラグインを `jsPlugins` として読み込んで補っています。
 
-| プラグイン                    | 何を見るか                                                           |
-| ----------------------------- | -------------------------------------------------------------------- |
-| eslint-plugin-react-hooks     | React Compiler 由来のルール（`refs`・`purity`・`immutability` など） |
-| eslint-plugin-css-modules     | `styles.xxx` が CSS 側にあるか、CSS 側に使われていないクラスが無いか |
-| eslint-plugin-regexp          | 正規表現の書き間違い（推奨セット 60 ルール）                         |
-| eslint-plugin-no-unsanitized  | `innerHTML` などへの安全でない代入                                   |
-| eslint-plugin-testing-library | Testing Library の使い方（`await` 漏れなど）                         |
-| eslint-plugin-sonarjs         | バグ・セキュリティ・正規表現の実行時間・テスト品質・認知的複雑度     |
+| プラグイン                    | 何を見るか                                                            |
+| ----------------------------- | --------------------------------------------------------------------- |
+| eslint-plugin-react-hooks     | React Compiler 由来のルール（`refs`・`purity`・`immutability` など）  |
+| eslint-plugin-css-modules     | `styles.xxx` が CSS 側にあるか、CSS 側に使われていないクラスが無いか  |
+| eslint-plugin-regexp          | 正規表現の書き間違い（推奨セット 60 ルール）                          |
+| eslint-plugin-no-unsanitized  | `innerHTML` などへの安全でない代入                                    |
+| eslint-plugin-testing-library | Testing Library の使い方（`await` 漏れなど）                          |
+| eslint-plugin-sonarjs         | バグ・セキュリティ・正規表現の実行時間・テスト品質・認知的複雑度      |
+| @tanstack/eslint-plugin-query | TanStack Query の使い方（クエリキーの依存漏れなど、推奨の厳格セット） |
 
 `jsPlugins` は oxlint 側で alpha 扱いかつ semver の対象外ですが、CSS Modules のクラス名の
 検証のように本体では代えの利かない検査があるため、例外として採用しています。

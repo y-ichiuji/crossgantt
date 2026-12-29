@@ -1,3 +1,5 @@
+import { keepPreviousData, QueryClientProvider, useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { UseQueryResult } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { todayKey } from '../shared/date'
@@ -19,6 +21,7 @@ import type {
   ViewMode,
   GanttIssue,
   IssuesQuery,
+  IssuesResponse,
   Holiday,
   MemberSummary,
   ProjectSummary,
@@ -27,18 +30,7 @@ import type {
   ViewFilter,
   Viewer
 } from '../shared/types'
-import {
-  ApiError,
-  getHolidays,
-  getIssues,
-  getMembers,
-  getProjects,
-  getReleases,
-  getSession,
-  getStatuses,
-  logout,
-  startLogin
-} from './api'
+import { ApiError, getHolidays, getSession, logout, startLogin } from './api'
 import { loadBootstrap } from './bootstrap'
 import { FilterBar } from './components/FilterBar'
 import { GanttChart } from './components/GanttChart'
@@ -49,6 +41,19 @@ import { loadFilterQuery, saveFilterQuery } from './filter-store'
 import { useHideOnScroll } from './hide-on-scroll'
 import type { ScrollPosition } from './hide-on-scroll'
 import { refreshIcons, resetIconCache } from './icons'
+import {
+  createQueryClient,
+  holidaysQuery,
+  INDICATED_FILTERS,
+  ISSUES_FILTERS,
+  issuesQuery,
+  membersQuery,
+  projectsQuery,
+  releasesQuery,
+  reloadQueries,
+  statusesQuery,
+  viewerScope
+} from './queries'
 import { loadLastSpace, saveLastSpace } from './storage'
 import { replaceAddressQuery } from './url-sync'
 
@@ -147,9 +152,18 @@ function fetchConditions(
   return { from: filter.from, to: filter.to, includeClosed: filter.includeClosed, includeNoDate: filter.includeNoDate }
 }
 
-/** 取得結果が無いときの課題の一覧。毎回新しい配列を渡すと、下流の memo が無駄に作り直される。 */
+/** 401 は画面上のエラーにせず、ログイン画面へ戻す。 */
+function isUnauthorized(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.isUnauthorized
+}
+
+/** 取得結果が無いときの一覧。毎回新しい配列を渡すと、下流の memo が無駄に作り直される。 */
 const NO_ISSUES: GanttIssue[] = []
-const NO_LISTS: GanttIssue[][] = []
+const NO_PROJECTS: ProjectSummary[] = []
+const NO_MEMBERS: MemberSummary[] = []
+const NO_STATUSES: StatusGroup[] = []
+const NO_RELEASES: Release[] = []
+const NO_HOLIDAYS: Holiday[] = []
 
 /**
  * サマリーの取得条件。1 本目がマイルストーンの分、2 本目が期間の分。
@@ -187,22 +201,171 @@ function summaryTokensKeyOf(filter: ViewFilter): string {
   return (filter.summaryReleases.length > 0 ? filter.summaryReleases : [NEXT_RELEASE]).join(',')
 }
 
-type FetchResults = { view: ViewMode; lists: GanttIssue[][] }
+/**
+ * 課題の一覧を 1 本取る。`request` が null なら取らない（当たるマイルストーンが無い）。
+ *
+ * 条件を変えたときは、新しい結果が届くまで前の条件の結果を出し続ける
+ * （`keepPreviousData`）。空の画面を挟まずに差し替えるためで、取得中であることは
+ * 進捗の帯で示す。ガント・マイルストーン・期間で呼び出しを分けているので、
+ * 別のページのために取った一覧が前の結果として出てくることはない。
+ */
+function useIssues(scope: string, request: IssuesQuery | null, enabled: boolean) {
+  const client = useQueryClient()
+  const result = useQuery({ ...issuesQuery(scope, request), enabled, placeholderData: keepPreviousData })
+  // 取得しなくなった（ページを切り替えた、プロジェクトを外した）ら、取得中の分を打ち切る。
+  // `enabled` を下ろしただけでは取得が続き、終わるまで帯と「更新中…」が出たまま再読込も押せない。
+  // その取得で 401 を受けても、表示していない一覧のエラーは拾わないため、ログイン画面へ戻すのが遅れる。
+  // 同じ条件をほかのページが取っていることがある（マイルストーンで絞ったガントとサマリーの
+  // マイルストーンの分など）。取得する observer が残っているクエリは打ち切らない（`inactive`）。
+  // `useQuery` が observer へ `enabled` を渡す effect より後に走るよう、この位置に置く。
+  useEffect(() => {
+    if (!enabled) {
+      void client.cancelQueries({ queryKey: issuesQuery(scope, request).queryKey, exact: true, type: 'inactive' })
+    }
+  }, [client, scope, request, enabled])
+  return result
+}
 
 /**
- * 表示中のページの一覧を取り出す。ガントは 1 本目、サマリーは 1 本目がマイルストーン、
- * 2 本目が期間の一覧。別のページのために取った一覧は使わない。
+ * 選択中のプロジェクトの組に紐づくマスタ（担当者・ステータス・リリース）。
+ *
+ * プロジェクトを足し引きしている間も、届くまでは前の組の一覧で選択肢を出しておく。
+ * 空にすると、開いていた選択肢の一覧が取得のたびに消えて操作が途切れる。
+ * プロジェクトが 1 つも無いときは前の一覧も出さない。
  */
-function pageIssues(
-  results: FetchResults,
-  view: ViewMode
-): { issues: GanttIssue[]; milestoneIssues: GanttIssue[]; periodIssues: GanttIssue[] } {
-  const lists = results.view === view ? results.lists : NO_LISTS
-  const first = lists[0] ?? NO_ISSUES
-  if (view === 'summary') {
-    return { issues: NO_ISSUES, milestoneIssues: first, periodIssues: lists[1] ?? NO_ISSUES }
+function useProjectMasters(scope: string, projectIds: number[], today: string, signedIn: boolean) {
+  const enabled = signedIn && projectIds.length > 0
+  const options = { enabled, placeholderData: keepPreviousData }
+  const membersResult = useQuery({ ...membersQuery(scope, projectIds), ...options })
+  const statusesResult = useQuery({ ...statusesQuery(scope, projectIds), ...options })
+  const releasesResult = useQuery({ ...releasesQuery(scope, projectIds, today), ...options })
+  if (!enabled) {
+    return {
+      members: NO_MEMBERS,
+      statuses: NO_STATUSES,
+      releases: NO_RELEASES,
+      // プロジェクトが無ければ、空の一覧で確定する（「次回」は何にも当たらない）。
+      // セッションの確認前は確定させない。確認後に一覧が届くまでの間、空の一覧で
+      // 「次回」を解決して取得を始め、届いたところで取り直すことになる。
+      releasesSettled: signedIn,
+      releasesError: null,
+      masterErrors: []
+    }
   }
-  return { issues: first, milestoneIssues: NO_ISSUES, periodIssues: NO_ISSUES }
+  // 一度取れた一覧の取り直しに失敗した場合、「取れなかった」の案内は次の取り直しの間も
+  // 出したままにする（上のエラー表示とは扱いを分ける）。消すと、前の一覧で「当たるマイルストーンが
+  // 無い」と条件の見直しを促してしまう。一度も取れていない一覧は、取り直しの間は取得前の扱いに
+  // 戻る（TanStack が error を外す）ので、`releasesSettled` が下りて読み込み中の扱いになる。
+  const releasesFailure = releasesResult.error
+  return {
+    members: membersResult.data ?? NO_MEMBERS,
+    statuses: statusesResult.data ?? NO_STATUSES,
+    releases: releasesResult.data ?? NO_RELEASES,
+    /**
+     * いまのプロジェクトの組について、リリースの一覧が確定したか。
+     *
+     * 「次回」がどの日に当たるかは一覧が無いと決まらない。確定する前に課題を取りに行くと、
+     * 解決できなかった「次回」を「絞り込みなし」として扱ってしまう。前の組の一覧
+     * （placeholder）は確定とみなさない。取れなかった場合は空の一覧で確定させ、
+     * 課題の取得を待たせ続けない。
+     */
+    releasesSettled: releasesResult.isError || (releasesResult.isSuccess && !releasesResult.isPlaceholderData),
+    // マイルストーンの一覧を取れなかったことは、課題の取得とは別に伝え続ける。
+    releasesError: releasesFailure && !isUnauthorized(releasesFailure) ? toMessage(releasesFailure) : null,
+    masterErrors: [shownError(membersResult), shownError(statusesResult), shownError(releasesResult)]
+  }
+}
+
+/**
+ * 画面に出すエラー。取り直している間は出さない。
+ *
+ * 出したままにすると、同じ文言で再び失敗したときに表示も読み上げも変わらず、
+ * 失敗したことが伝わらない。取り直しの間は、前の結果か読み込み中の案内を出す。
+ */
+function shownError(result: { error: Error | null; isFetching: boolean }): Error | null {
+  return result.isFetching ? null : result.error
+}
+
+/** ページごとに取る課題の一覧の条件。null は取らない一覧。 */
+type PageRequests = {
+  gantt: IssuesQuery | null
+  milestone: IssuesQuery | null
+  period: IssuesQuery | null
+}
+
+type IssuesResult = UseQueryResult<IssuesResponse>
+
+/**
+ * 表示中のページの課題を取る。ガントは 1 本、サマリーはマイルストーンと期間の 2 本。
+ *
+ * サマリーの 2 本は並べて取る。片方ずつ待つと、表示までの時間が倍になる。
+ * 取らない一覧（null）や、プロジェクトを外したあと（`active` が false）の一覧は、
+ * 前の結果が残っていても空として扱う。`ready` が false の間は取りに行かずに待つ。
+ */
+function useIssuePage(scope: string, onSummary: boolean, requests: PageRequests, active: boolean, ready: boolean) {
+  const enabled = active && ready
+  const ganttResult = useIssues(scope, requests.gantt, enabled && !onSummary)
+  const milestoneResult = useIssues(scope, requests.milestone, enabled && onSummary)
+  const periodResult = useIssues(scope, requests.period, enabled && onSummary)
+
+  /** 画面に使う結果。取らない一覧と、別のページのための一覧は null にする。 */
+  const use = (shown: boolean, request: IssuesQuery | null, result: IssuesResult) =>
+    active && shown && request !== null ? result : null
+  const gantt = use(!onSummary, requests.gantt, ganttResult)
+  const milestone = use(onSummary, requests.milestone, milestoneResult)
+  const period = use(onSummary, requests.period, periodResult)
+  const shown = [gantt, milestone, period].filter((result) => result !== null)
+
+  // サマリーからガントへ移ってきたか。移った直後の前の結果は、最後にガントを開いたときのもので、
+  // 直前の条件の結果ではない（別の担当者やプロジェクトの課題でありうる）。いまの条件の結果が
+  // 届いたら下ろす。描画中に state を合わせるのは、effect で合わせると古い結果を 1 度描くため。
+  const [entered, setEntered] = useState({ onSummary, fromSummary: false })
+  if (entered.onSummary !== onSummary) {
+    setEntered({ onSummary, fromSummary: !onSummary })
+  } else if (entered.fromSummary && !ganttResult.isPlaceholderData) {
+    setEntered({ onSummary, fromSummary: false })
+  }
+  /**
+   * 前の結果を出さずに、読み込み中と案内する一覧か。
+   *
+   * サマリーは前の条件の結果を出さない。前の一覧を新しい期間やマイルストーンで数え直すと、
+   * 実際より少ない数や 0 / 0 を本物の値のように見せてしまう。ガントは前の条件の結果を
+   * 出し続けるが、別のページから移ってきた直後のものは出さない。
+   */
+  const placeholderHidden = onSummary || entered.fromSummary
+  /**
+   * 描ける結果がまだ無い（初めての条件を取っている途中や、リリースの一覧を待っている間、
+   * 前の結果を出さない一覧を取っている間）。
+   *
+   * 取れなかった場合は、空の結果とエラーを出すので当たらない。
+   */
+  const awaiting = shown.some(
+    (result) => (result.data === undefined && !result.isError) || (placeholderHidden && result.isPlaceholderData)
+  )
+  return {
+    issues: gantt?.data?.issues ?? NO_ISSUES,
+    milestoneIssues: milestone?.data?.issues ?? NO_ISSUES,
+    periodIssues: period?.data?.issues ?? NO_ISSUES,
+    truncated: shown.some((result) => result.data?.truncated === true),
+    noDateTruncated: shown.some((result) => result.data?.noDateTruncated === true),
+    awaiting,
+    /**
+     * 出している結果が、いまの条件で取り終えたものでない（取得中か、前の条件の結果）。
+     *
+     * サマリーはこの間、内訳を開けないようにする。古い一覧で開くと、結果が届いた時点で
+     * 中身が黙って入れ替わるため。
+     */
+    busy: awaiting || shown.some((result) => result.isFetching || result.isPlaceholderData),
+    errors: shown.map(shownError)
+  }
+}
+
+/**
+ * 画面に出すエラーの文言。401 はログイン画面へ戻すので出さない。
+ * 同じ文言（複数の取得が同時に当たったレート制限など）は 1 つにまとめる。
+ */
+function errorMessages(errors: readonly (Error | null)[]): string[] {
+  return [...new Set(errors.filter((error) => error !== null && !isUnauthorized(error)).map(toMessage))]
 }
 
 /** 画面上部のページ切り替えの見出し。 */
@@ -221,10 +384,44 @@ function truncatedHint(view: ViewMode, inRelease: boolean): string {
   return inRelease ? 'マイルストーンやプロジェクトを絞り込んでください。' : '期間やプロジェクトを絞り込んでください。'
 }
 
+/**
+ * 何かを取りに行っている間だけ、操作ボタンの左に出す文言。
+ *
+ * 要素は常に置いて中身だけを入れ替える。中身ごと差し込むと、ライブリージョンとして
+ * 読み上げない支援技術が多い。
+ */
+function FetchingLabel() {
+  return <output className={styles.fetching}>{useIsFetching(INDICATED_FILTERS) > 0 ? '更新中…' : ''}</output>
+}
+
+/**
+ * 何かを取りに行っている間だけ、チャートの上端に重ねる帯。
+ *
+ * 支援技術へは「更新中…」の文言で伝えるので、帯そのものは飾りとして扱う。
+ */
+function FetchingBar() {
+  return useIsFetching(INDICATED_FILTERS) > 0 ? (
+    <div className={styles.progress} data-testid="fetch-progress" aria-hidden="true" />
+  ) : null
+}
+
 export default function App() {
+  // 描画のたびに作り直すとキャッシュが消えるため、最初の 1 回だけ作る。
+  const [queryClient] = useState(createQueryClient)
+  return (
+    <QueryClientProvider client={queryClient}>
+      <CrossGantt />
+    </QueryClientProvider>
+  )
+}
+
+function CrossGantt() {
+  const queryClient = useQueryClient()
   const [viewer, setViewer] = useState<Viewer | null>(null)
   /** セッション確認が終わるまでは画面を確定させない。 */
   const [sessionChecked, setSessionChecked] = useState(false)
+  /** セッション確認そのものに失敗したときの理由（401 を除く）。 */
+  const [sessionError, setSessionError] = useState<string | null>(null)
   const [loggingIn, setLoggingIn] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
 
@@ -240,45 +437,7 @@ export default function App() {
    */
   const [filterRestored, setFilterRestored] = useState(false)
 
-  const [projects, setProjects] = useState<ProjectSummary[]>([])
-  const [members, setMembers] = useState<MemberSummary[]>([])
-  const [statuses, setStatuses] = useState<StatusGroup[]>([])
-  const [releases, setReleases] = useState<Release[]>([])
-  /**
-   * リリースの一覧を、どのプロジェクトの組について取り終えたか（`projectIds` を `,` で連ねたもの）。
-   *
-   * 「次回」がどの日に当たるかは一覧が無いと決まらない。取り終える前に課題を取りに行くと、
-   * 解決できなかった「次回」を「絞り込みなし」として扱ってしまう。
-   */
-  const [releasesFor, setReleasesFor] = useState<string | null>(null)
-  const [holidays, setHolidays] = useState<Holiday[]>([])
-
-  /**
-   * 取得した課題の一覧。どのページのために取ったものかを添える。
-   *
-   * ガントは 1 本、サマリーはマイルストーンと期間の 2 本を取る。ページを切り替えた直後に
-   * 前のページの一覧を別の意味で読まないよう、ページが違えば使わない。
-   */
-  const [results, setResults] = useState<FetchResults>({ view: 'gantt', lists: [] })
   const { hidden: filterHidden, handleScroll, show: showFilter } = useHideOnScroll()
-  const [truncated, setTruncated] = useState(false)
-  const [noDateTruncated, setNoDateTruncated] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  /** マイルストーンの一覧を取れなかったときの理由。課題の取得のたびに消える `loadError` とは分ける。 */
-  const [releasesError, setReleasesError] = useState<string | null>(null)
-
-  /**
-   * 再読込ボタンを押すたびに増えるカウンタ。
-   *
-   * これを見る effect は複数あり、どれも「自分が前回走ったときから
-   * 増えているか」でキャッシュを無視するかを決める。1 つが読み捨てる形に
-   * すると他へ伝わらず、逆に取得が走らなかった回の指定が次へ持ち越される。
-   */
-  const [reloadToken, setReloadToken] = useState(0)
-  const projectsReloadRef = useRef(reloadToken)
-  const membersReloadRef = useRef(reloadToken)
-  const issuesReloadRef = useRef(reloadToken)
 
   /**
    * JST における今日。
@@ -307,21 +466,19 @@ export default function App() {
     setFilter((prev) => applyFilterPatch(prev, patch))
   }, [])
 
-  /** 401 を受けたらセッションを捨ててログイン画面へ戻す。 */
-  const handleAuthFailure = useCallback((message: string) => {
-    setViewer(null)
-    setAuthError(message)
-  }, [])
-
-  const reportError = useCallback(
-    (error: unknown) => {
-      if (error instanceof ApiError && error.isUnauthorized) {
-        handleAuthFailure(error.message)
-        return
-      }
-      setLoadError(toMessage(error))
+  /**
+   * 401 を受けたらセッションを捨ててログイン画面へ戻す。
+   *
+   * 取得結果のキャッシュも捨てる。残すと 401 のエラーを抱えたクエリが残り、
+   * 入り直した直後にもう一度ログイン画面へ戻されることになる。
+   */
+  const handleAuthFailure = useCallback(
+    (message: string) => {
+      setViewer(null)
+      setAuthError(message)
+      queryClient.clear()
     },
-    [handleAuthFailure]
+    [queryClient]
   )
 
   // --- 認証 ---
@@ -360,16 +517,10 @@ export default function App() {
         console.warn('logout failed', error)
       }
       setViewer(null)
-      setProjects([])
-      setMembers([])
-      setStatuses([])
-      setReleases([])
-      setReleasesFor(null)
-      setReleasesError(null)
-      setResults({ view: 'gantt', lists: [] })
-      setTruncated(false)
-      setNoDateTruncated(false)
       setAuthError(null)
+      // 取得結果のキャッシュはキーに利用者を含めているが、別スペースの内容を
+      // メモリに残しておく理由も無いため捨てる。
+      queryClient.clear()
       // アイコンのキャッシュは素のユーザー ID 引きで、スペースをまたいで
       // 使い回すと別スペースの顔写真が出てしまう。ここで捨てる。
       resetIconCache()
@@ -384,7 +535,7 @@ export default function App() {
       setDebouncedKeyword(initial.keyword)
     }
     void run()
-  }, [])
+  }, [queryClient])
 
   // 起動時にセッションの有無を確認する。
   useEffect(() => {
@@ -396,8 +547,8 @@ export default function App() {
         if (isAbort(error)) {
           return
         }
-        if (!(error instanceof ApiError && error.isUnauthorized)) {
-          setLoadError(toMessage(error))
+        if (!isUnauthorized(error)) {
+          setSessionError(toMessage(error))
         }
         setViewer(null)
       } finally {
@@ -410,27 +561,11 @@ export default function App() {
 
   // --- マスタ取得 ---
 
-  useEffect(() => {
-    // 再読込ボタン由来の実行なら、マスタもキャッシュを無視して取り直す。
-    // そうしないと、新しく参加したプロジェクトが 30 分ぶん出てこない。
-    const bypass = reloadToken !== projectsReloadRef.current
-    projectsReloadRef.current = reloadToken
-    if (!viewer) {
-      return
-    }
-    const controller = new AbortController()
-    const run = async () => {
-      try {
-        setProjects(await getProjects(bypass, controller.signal))
-      } catch (error: unknown) {
-        if (!isAbort(error)) {
-          reportError(error)
-        }
-      }
-    }
-    void run()
-    return () => controller.abort()
-  }, [viewer, reloadToken, reportError])
+  const cacheScope = viewerScope(viewer)
+  const signedIn = viewer !== null
+
+  const projectsResult = useQuery({ ...projectsQuery(cacheScope), enabled: signedIn })
+  const projects = projectsResult.data ?? NO_PROJECTS
 
   // --- 表示条件の保存と復元 ---
 
@@ -491,66 +626,15 @@ export default function App() {
   const projectIdsKey = filter.projectIds.join(',')
   const assigneeIdsKey = filter.assigneeIds.join(',')
   const statusNamesKey = encodeNameList(filter.statusNames)
-  // リリースの一覧がどの条件で取ったものか。期限を過ぎて未完了かは今日で変わるため、日付も含める。
-  const releasesKey = `${projectIdsKey}@${today}`
 
-  useEffect(() => {
-    const bypass = reloadToken !== membersReloadRef.current
-    membersReloadRef.current = reloadToken
-    if (!viewer || projectIdsKey === '') {
-      setMembers([])
-      setStatuses([])
-      setReleases([])
-      setReleasesError(null)
-      // プロジェクトが無ければ、空の一覧で取り終えたことにする（「次回」は何にも当たらない）。
-      // セッションの確認前は取り終えたことにしない。確認後に一覧が届くまでの間、空の一覧で
-      // 「次回」を解決して取得を始め、届いたところで取り直すことになる。
-      setReleasesFor(viewer ? releasesKey : null)
-      return
-    }
-    const controller = new AbortController()
-    const ids = parseIdList(projectIdsKey)
-    const run = async () => {
-      try {
-        const [memberList, statusList] = await Promise.all([
-          getMembers(ids, bypass, controller.signal),
-          getStatuses(ids, bypass, controller.signal)
-        ])
-        setMembers(memberList)
-        setStatuses(statusList)
-      } catch (error: unknown) {
-        if (!isAbort(error)) {
-          reportError(error)
-        }
-      }
-    }
-    // リリースの一覧は別に取る。まとめて待つと、片方の失敗で取れた側まで捨てることになる。
-    const runReleases = async () => {
-      try {
-        setReleases(await getReleases(ids, today, bypass, controller.signal))
-        setReleasesError(null)
-        setReleasesFor(releasesKey)
-      } catch (error: unknown) {
-        if (!isAbort(error)) {
-          if (error instanceof ApiError && error.isUnauthorized) {
-            reportError(error)
-          } else {
-            // 課題の取得とは別に持つ。この失敗で「次回」が確定して課題の取得が始まり、
-            // その取得がエラー表示を消すため、共通のエラーに入れると一瞬で見えなくなる。
-            setReleasesError(toMessage(error))
-          }
-          // 「次回」を解決できないまま課題の取得を待ち続けないよう、空の一覧で確定させる。
-          setReleases([])
-          setReleasesFor(releasesKey)
-        }
-      }
-    }
-    void run()
-    void runReleases()
-    return () => controller.abort()
-    // 担当者とステータスは今日に関係ないが、日付が変わったときに 1 回取り直すだけで、
-    // サーバーのキャッシュにも当たるため、effect は分けない。
-  }, [viewer, projectIdsKey, today, releasesKey, reloadToken, reportError])
+  const projectIds = useMemo(() => parseIdList(projectIdsKey), [projectIdsKey])
+  const hasProjects = signedIn && projectIds.length > 0
+  const { members, statuses, releases, releasesSettled, releasesError, masterErrors } = useProjectMasters(
+    cacheScope,
+    projectIds,
+    today,
+    signedIn
+  )
 
   // --- キーワードのデバウンス ---
 
@@ -561,19 +645,12 @@ export default function App() {
 
   // --- 課題取得 ---
 
-  /**
-   * 取得条件だけを取り出したオブジェクト。
-   *
-   * グルーピング軸やズームを変えただけで再取得が走らないよう、
-   * 依存はプリミティブに畳んだキーだけで表現している。
-   */
   // 「次回」は、選択中のプロジェクトにあるリリースの一覧と今日から決まる。
   const releaseDates = useMemo(
     () => resolveReleaseDates(filter.releases, releases, today),
     [filter.releases, releases, today]
   )
   const releaseDatesKey = releaseDates.join(',')
-  const releasesKnown = releasesFor === releasesKey
   const onSummary = filter.view === 'summary'
 
   const summaryTokensKey = summaryTokensKeyOf(filter)
@@ -590,9 +667,9 @@ export default function App() {
 
   // リリースの一覧を取り終えるまでは「次回」が決まらない。決まる前に取りに行くと、
   // 絞り込みのない取得が走って、すぐに取り直すことになる。サマリーは常に「次回」か日付で数える。
-  const releasePending = !releasesKnown && (onSummary || filter.releases.length > 0)
+  const releasePending = !releasesSettled && (onSummary || filter.releases.length > 0)
   // 一覧を取り終えても「次回」に当たるリリースが無い。絞り込みを外して全件を出すことはしない。
-  const releaseMissing = filter.releases.length > 0 && releasesKnown && releaseDates.length === 0
+  const releaseMissing = filter.releases.length > 0 && releasesSettled && releaseDates.length === 0
 
   const inRelease = releaseDatesKey !== ''
   const {
@@ -602,6 +679,12 @@ export default function App() {
     includeNoDate: queryNoDate
   } = fetchConditions(filter, today)
 
+  /**
+   * 取得条件だけを取り出したオブジェクト。
+   *
+   * グルーピング軸やズームを変えただけで再取得が走らないよう、
+   * 依存はプリミティブに畳んだキーだけで表現している。
+   */
   const query = useMemo<IssuesQuery>(
     () => ({
       projectIds: parseIdList(projectIdsKey),
@@ -628,78 +711,49 @@ export default function App() {
   )
 
   // 取得する一覧。null は取得しない（当たるマイルストーンが無い）ことを表し、空の一覧として扱う。
-  // ページごとに分けて memo する。まとめると、ガントを開いているのにサマリーの条件
+  // ページごとに分けて取る。まとめると、ガントを開いているのにサマリーの条件
   // （「次回」の解決など）が変わっただけで取り直すことになる。
-  const ganttRequests = useMemo(() => [releaseMissing ? null : query], [releaseMissing, query])
-  const summaryRequests = useMemo(
+  const ganttRequest = releaseMissing ? null : query
+  const [milestoneRequest, periodRequest] = useMemo(
     () => summaryQueries(projectIdsKey, membersKey, summaryReleaseDatesKey, summaryPeriod, today),
     [projectIdsKey, membersKey, summaryReleaseDatesKey, summaryPeriod, today]
   )
-  const requests = onSummary ? summaryRequests : ganttRequests
 
+  // リリースの一覧が確定すれば `releasePending` が下りて取りに行く。
+  const page = useIssuePage(
+    cacheScope,
+    onSummary,
+    { gantt: ganttRequest, milestone: milestoneRequest, period: periodRequest },
+    hasProjects,
+    !releasePending
+  )
+  const { issues, milestoneIssues, periodIssues, truncated, noDateTruncated, awaiting: awaitingIssues } = page
+
+  // --- 取得状況 ---
+
+  /** 何かを取りに行っている間は、表示を保ったまま進捗の帯と文言を出す。 */
+  const fetching = useIsFetching(INDICATED_FILTERS) > 0
+  const issuesFetching = useIsFetching(ISSUES_FILTERS) > 0
+
+  // 畳んだ絞り込みを戻すきっかけはスクロールだけなので、課題を取り終えたら表示へ戻す。
+  // 取得中にスクロールして畳み、届いた結果が空やスクロールできない高さだと、
+  // 絞り込みもページの切り替えも再読込も押せないまま固まるため。
   useEffect(() => {
-    // reloadToken は「再読込」ボタンのたびに増える。同じ条件でも取得をやり直すための
-    // トリガーであり、キャッシュを無視するのはこのボタン経由のときだけ。
-    const bypass = reloadToken !== issuesReloadRef.current
-    issuesReloadRef.current = reloadToken
-    const view = filter.view
-
-    if (!viewer || projectIdsKey === '') {
-      setResults({ view, lists: [] })
-      // 取得結果に付いてくる情報は一緒に下ろす。残したままだと、課題が 1 件も
-      // 無い画面で「件数が多いため一部のみ表示しています」と案内し続ける。
-      setTruncated(false)
-      setNoDateTruncated(false)
-      // 取得中に条件が変わってここへ来ることがある。下ろさずに戻ると
-      // 読み込み中の表示のまま固まり、再読込ボタンも絞り込みも押せなくなる。
-      setLoading(false)
+    if (!issuesFetching) {
       showFilter()
-      return
     }
-    if (releasePending) {
-      // リリースの一覧が届けば `releasePending` が下りて、この effect がもう一度走る。
-      setLoading(true)
-      return
+  }, [issuesFetching, showFilter])
+
+  // 失敗は取得ごとに持ち、その取得が次に成功すれば消える。取り直しに失敗しても、
+  // 前に取れた結果はそのまま出し続ける（エラーと並べて出す）。
+  const queryErrors = [shownError(projectsResult), ...masterErrors, ...page.errors]
+  const unauthorized = queryErrors.find(isUnauthorized)
+  useEffect(() => {
+    if (unauthorized) {
+      handleAuthFailure(unauthorized.message)
     }
-    const controller = new AbortController()
-
-    const run = async () => {
-      setLoading(true)
-      setLoadError(null)
-      try {
-        // サマリーの 2 本は並べて取る。片方ずつ待つと、表示までの時間が倍になる。
-        const responses = await Promise.all(
-          requests.map((request) => (request ? getIssues(request, bypass, controller.signal) : Promise.resolve(null)))
-        )
-        setResults({ view, lists: responses.map((response) => response?.issues ?? []) })
-        setTruncated(responses.some((response) => response?.truncated === true))
-        setNoDateTruncated(responses.some((response) => response?.noDateTruncated === true))
-      } catch (error: unknown) {
-        if (isAbort(error)) {
-          return
-        }
-        reportError(error)
-        setResults({ view, lists: [] })
-        setTruncated(false)
-        setNoDateTruncated(false)
-      } finally {
-        // 中断された場合は後続のリクエストがすでに走っている。ここで下ろすと
-        // 読み込み中なのに完了扱いになり、再読込ボタンが押せてしまう。
-        if (!controller.signal.aborted) {
-          setLoading(false)
-          // 畳んだ絞り込みを戻すきっかけはスクロールだけなので、内容が入れ替わったら表示へ戻す。
-          // 取得中にスクロールして畳み、届いた結果が空やスクロールできない高さだと、
-          // 絞り込みもページの切り替えも再読込も押せないまま固まるため。
-          showFilter()
-        }
-      }
-    }
-    void run()
-
-    return () => controller.abort()
-  }, [viewer, filter.view, projectIdsKey, requests, reloadToken, reportError, releasePending, showFilter])
-
-  const { issues, milestoneIssues, periodIssues } = pageIssues(results, filter.view)
+  }, [unauthorized, handleAuthFailure])
+  const messages = errorMessages(queryErrors)
 
   // リリースで絞るときは期間を持たないため、リリースの課題がすべて入る範囲を描く。
   // 「次回」が決まる前や当たるリリースが無いときも、今日を含む範囲になる。
@@ -715,32 +769,22 @@ export default function App() {
 
   // --- 祝日 ---
 
-  useEffect(() => {
-    if (!viewer) {
-      setHolidays([])
-      return
-    }
-    const controller = new AbortController()
-    const run = async () => {
-      try {
-        setHolidays(await getHolidays(timeline.from, timeline.to, controller.signal))
-      } catch (error: unknown) {
-        // 祝日の背景が出ないだけなので、画面全体のエラーにはしない。
-        if (!isAbort(error)) {
-          setHolidays([])
-        }
-      }
-    }
-    void run()
-    return () => controller.abort()
-  }, [viewer, timeline.from, timeline.to])
+  // 取れなかったときは祝日の背景が出ないだけなので、画面全体のエラーにはしない。
+  const holidaysResult = useQuery({
+    ...holidaysQuery(timeline.from, timeline.to),
+    enabled: signedIn,
+    placeholderData: keepPreviousData
+  })
+  const holidays = holidaysResult.data ?? NO_HOLIDAYS
 
   const handleReload = useCallback(() => {
     // アイコンはブラウザ側にも覚えてあるため、捨てないとサーバーだけ
     // 取り直して画面は古いままになる。
     refreshIcons()
-    setReloadToken((value) => value + 1)
-  }, [])
+    // 新しく参加したプロジェクトや新設のステータスが 30 分ぶん出てこないことのないよう、
+    // マスタもサーバーのキャッシュを無視して取り直す。
+    void reloadQueries(queryClient)
+  }, [queryClient])
 
   const projectNames = useMemo(() => {
     const map: Record<number, string> = {}
@@ -782,6 +826,9 @@ export default function App() {
       // ガントは子課題のある親課題も行に出すため、内訳より行が多く出ることがある。期間ではさらに、
       // 開始日だけの課題（ガントは今日まで伸ばす）のぶんも増える。
       const sameAsBreakdown = { ...base, statusNames: [], keyword: '', includeClosed: true }
+      // 絞り込みが畳まれたままでも押せる、チャートの中からの移動である。条件がキャッシュに
+      // 当たると取りに行かずに描くため、取り終えたときに戻すきっかけが来ない。ここで戻す。
+      showFilter()
       if (scope === 'release') {
         setDebouncedKeyword('')
         patchFilter({
@@ -795,7 +842,7 @@ export default function App() {
         patchFilter(base)
       }
     },
-    [patchFilter, membersKey, summaryTokensKey, summaryPeriod]
+    [patchFilter, membersKey, summaryTokensKey, summaryPeriod, showFilter]
   )
 
   // サマリーで見ているメンバー。名前は一覧が届く前は ID で代える。
@@ -809,7 +856,16 @@ export default function App() {
   }
 
   if (!viewer) {
-    return <LoginPanel initialSpace={loadLastSpace()} onSubmit={handleLogin} submitting={loggingIn} error={authError} />
+    // セッションの確認そのものに失敗したとき（レート制限など）も、理由を出さずにログインを促すと、
+    // ログイン済みの人が原因を知る手立てが無い。
+    return (
+      <LoginPanel
+        initialSpace={loadLastSpace()}
+        onSubmit={handleLogin}
+        submitting={loggingIn}
+        error={authError ?? sessionError}
+      />
+    )
   }
 
   return (
@@ -838,7 +894,9 @@ export default function App() {
               ))}
             </nav>
             <div className={styles.actions}>
-              <button type="button" className={styles.button} onClick={handleReload} disabled={loading}>
+              <FetchingLabel />
+              {/* 取得の間に押しても、同じ取得を重ねて Backlog のレート制限を削るだけなので止める。 */}
+              <button type="button" className={styles.button} onClick={handleReload} disabled={fetching}>
                 再読込
               </button>
               <button
@@ -859,19 +917,15 @@ export default function App() {
             statuses={statuses}
             releases={releases}
             today={today}
-            loading={loading}
           />
         </div>
       </div>
 
-      {/* 両方が同じ文言（レート制限など）のときは 1 つだけ出す。 */}
-      {[...new Set([loadError, releasesError])]
-        .filter((message) => message !== null)
-        .map((message) => (
-          <p key={message} className={styles.error} role="alert">
-            {message}
-          </p>
-        ))}
+      {messages.map((message) => (
+        <p key={message} className={styles.error} role="alert">
+          {message}
+        </p>
+      ))}
 
       {truncated ? (
         <output className={styles.warning}>
@@ -891,14 +945,23 @@ export default function App() {
       ) : null}
 
       {/*
-       * 取得中はチャートの上に覆いをかける。表示中の内容が古いことを
-       * 一目で分かるようにし、条件を変えた直後に「何も起きていない」ように
-       * 見えるのを防ぐ。
+       * 取得中も表示中の内容はそのまま見せ、スクロールと絞り込みも止めない（止めるのは
+       * 再読込ボタンと、サマリーの欄とカードだけ）。新しい結果が届いた時点で差し替える。
+       * 取得中であることは上端の帯で示し、条件を変えた直後に「何も起きていない」ように
+       * 見えるのを防ぐ。aria-busy は付けない。支援技術によっては付いている間の中身を
+       * 読ませなくなり、取得中も読めて操作できるという方針と食い違う。取得中は「更新中…」で伝える。
        */}
       <div className={styles.chart}>
+        <FetchingBar />
         {filter.projectIds.length === 0 ? (
           <div className={styles.empty}>
             <p>プロジェクトを 1 つ以上選択してください。</p>
+          </div>
+        ) : awaitingIssues ? (
+          // 空のガントは「表示できる課題がありません」と出して条件の見直しを促し、
+          // 空のサマリーは 0 件の進み具合を本物の値のように見せてしまう。
+          <div className={styles.empty}>
+            <p>課題を読み込んでいます…</p>
           </div>
         ) : filter.view === 'summary' ? (
           <ProgressSummary
@@ -907,7 +970,9 @@ export default function App() {
             releaseDates={summaryReleaseDates}
             nextRelease={summaryTokensKey === NEXT_RELEASE}
             period={summaryPeriod}
-            loading={loading}
+            // リリースの一覧を待っている間は「次回」が決まっていないだけなので、
+            // 期間の一覧がキャッシュから出ていても「マイルストーンが無い」とは言わない。
+            loading={page.busy || releasePending}
             today={today}
             releaseMilestones={releaseMilestones}
             members={watchedMembers}
@@ -926,22 +991,14 @@ export default function App() {
             today={today}
             projectNames={projectNames}
             holidays={holidays}
-            loading={loading}
             onScrollPosition={handleChartScroll}
             releaseDates={releaseDates}
             releaseMilestones={releaseMilestones}
             releaseMarks={releaseMarks}
             releasesFailed={releasesError !== null}
+            loading={page.busy}
           />
         )}
-        {loading ? (
-          <div className={styles.loadingOverlay}>
-            <output className={styles.loadingBadge}>
-              <span className={styles.spinner} aria-hidden="true" />
-              読み込み中…
-            </output>
-          </div>
-        ) : null}
       </div>
     </div>
   )

@@ -17,7 +17,6 @@ function setup(props: Partial<React.ComponentProps<typeof FilterBar>> = {}) {
       statuses={STATUSES}
       releases={RELEASES}
       today={TODAY}
-      loading={false}
       {...props}
     />
   )
@@ -147,12 +146,6 @@ describe('FilterBar', () => {
     expect(onChange).toHaveBeenCalledWith({ includeNoDate: true })
   })
 
-  it('読み込み中は担当者とステータスの操作を無効にする', () => {
-    setup({ loading: true })
-    expect((screen.getByRole('button', { name: '担当者 すべて' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'ステータス 完了以外すべて' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
   it('リリースで絞り込んでいる間は期間を空で出し、日付を入れられるようにする', () => {
     setup({ filter: { ...defaultFilter(NOW), releases: ['next'], from: '', to: '' } })
     const from = screen.getByLabelText('開始') as HTMLInputElement
@@ -228,10 +221,5 @@ describe('FilterBar', () => {
   it('リリースで絞り込んでいなければ期間を操作できる', () => {
     setup()
     expect((screen.getByLabelText('開始') as HTMLInputElement).disabled).toBe(false)
-  })
-
-  it('読み込み中でもプロジェクトは変更できる', () => {
-    setup({ loading: true })
-    expect((screen.getByRole('button', { name: 'プロジェクト 未選択' }) as HTMLButtonElement).disabled).toBe(false)
   })
 })
